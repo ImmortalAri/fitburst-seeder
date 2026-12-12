@@ -25,62 +25,75 @@ def has_valley(slope, left, right, threshold):
 def select(profile, offpulse, *, known_rms=None, variance=None):
     """Return the chosen smoothed profile, peak indices and an audit record.
 
-    Use the mean of the good channels. The bounds assume independent
-    Gaussian samples with stationary variance and a known zero baseline.
+    The first profile supplies the peaks. Additional profiles can support
+    the fall and rise between them. They never supply peaks of their own.
     """
-    y = np.array(profile, dtype=float, copy=True)
+    y = np.atleast_2d(np.array(profile, dtype=float, copy=True))
     if (offpulse is None) == (known_rms is None):
         raise ValueError("Specify an off-pulse interval or known profile noise")
     lo, hi = offpulse if offpulse is not None else (0, 0)
     m = hi - lo
-    n = len(y) - m
-    noise = np.sqrt(np.mean(y[lo:hi]**2)) if known_rms is None else known_rms
-    if n <= 0 or not np.isfinite(noise) or noise <= 0:
+    bands, size = y.shape
+    noise = (np.sqrt(np.mean(y[:, lo:hi]**2, axis=1)) if known_rms is None
+             else np.atleast_1d(known_rms))
+    if size <= m or not np.all(np.isfinite(noise) & (noise > 0)):
         raise ValueError("Need a search interval and a positive profile RMS")
     # Replace the known blank region by its expectation only during detection.
     # The random denominator is now independent of every filtered numerator.
-    y[lo:hi] = 0.
+    y[:, lo:hi] = 0.
     if variance is not None:
-        variance = np.array(variance, dtype=float, copy=True)
-        variance[lo:hi] = 0.
+        variance = np.atleast_2d(np.array(variance, dtype=float, copy=True))
+        variance[:, lo:hi] = 0.
     scales = [0]
     width = 1
-    while FWHM * width <= n:
+    while FWHM * width <= size - m:
         scales.append(width)
         width *= 2
 
-    # At most L heights or L-1 adjacent differences on each scale.
-    tail = ALPHA / (len(y) * len(scales))
-    threshold = t.isf(tail, m) if known_rms is None else norm.isf(tail)
-    record = dict(method="automatic", alpha=ALPHA, rms=float(noise),
-                  height_rms=float(threshold), slope_rms=float(threshold), scales=[])
+    # Search heights once, differences once per band at each scale.
+    tail = ALPHA / (size * len(scales))
+    law = t(m) if known_rms is None else norm
+    height = law.isf(tail)
+    threshold = law.isf(tail / bands)
+    record = dict(method="automatic", alpha=ALPHA, rms=float(noise[0]),
+                  band_rms=noise.tolist(), height_rms=float(height),
+                  slope_rms=float(threshold), scales=[])
     best = (-1, 0.)
     for width in scales:
-        h = kernel(len(y), width)
-        smooth = convolve(y, h, mode="same")
-        z = smooth / (noise * np.linalg.norm(h))
+        h = kernel(size, width)
+        smooth = np.stack([convolve(row, h, mode="same") for row in y])
+        z = smooth[0] / (noise[0] * np.linalg.norm(h))
         # Adjacent smoothed samples share noise. Difference the kernel too.
         diff_kernel = np.diff(h, prepend=0., append=0.)
-        slope_sd = noise * np.linalg.norm(diff_kernel)
+        slope_sd = noise[:, None] * np.linalg.norm(diff_kernel)
         if variance is not None:
             # A bright pulse can increase the noise. Never lower the null
             # threshold. The first difference ends at sample 1.
-            local = convolve(variance, diff_kernel**2, mode="same")[1:]
+            local = np.stack([convolve(v, diff_kernel**2, mode="same")[1:] for v in variance])
             slope_sd = np.sqrt(np.maximum(slope_sd**2, local))
-        slope = np.diff(smooth) / slope_sd
-        peaks, _ = find_peaks(z, height=threshold)
+        slopes = np.diff(smooth) / slope_sd
+        # A sub-band can support a step only in the full profile's direction.
+        sign = np.sign(slopes[0])
+        slope = sign * np.max(sign * slopes, axis=0)
+        peaks, _ = find_peaks(z, height=height)
         peaks = peaks[(peaks < lo) | (peaks >= hi)]
         kept = []
         for i in peaks[np.argsort(-z[peaks])]:
             if all(has_valley(slope, i, j, threshold) for j in kept):
                 kept.append(int(i))
-        record["scales"].append(dict(sigma_bins=width, peaks=sorted(kept)))
-        # Use one scale, so no pulse is counted again at a different width.
-        score = (len(kept), min(z[kept], default=0.))
+        # Choose one scale. Break count ties by the smallest height above
+        # zero or above a valley separating adjacent retained peaks.
+        kept.sort()
+        contrast = min(z[kept], default=0.)
+        for i, j in zip(kept, kept[1:]):
+            valley = z[i:j+1].min()
+            contrast = min(contrast, min(z[i], z[j]) - valley)
+        record["scales"].append(dict(sigma_bins=width, peaks=kept, contrast_rms=float(contrast)))
+        score = (len(kept), contrast)
         if score > best:
             best = score
-            chosen = np.array(sorted(kept), dtype=int)
-            filtered = smooth
+            chosen = np.array(kept, dtype=int)
+            filtered = smooth[0]
             record.update(count=len(kept), sigma_bins=width, peaks=chosen.tolist(),
                           peak_heights_rms=z[chosen].tolist())
     return filtered, chosen, record

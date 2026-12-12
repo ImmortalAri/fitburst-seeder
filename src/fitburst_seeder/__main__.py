@@ -25,6 +25,8 @@ def main():
     run.add_argument("--upsample", nargs=2, type=int, metavar=("FREQ", "TIME"),
                      help="fitburst sub-bins per pixel (default: 8 in frequency, 4 in time)")
     run.add_argument("--components", dest="count", type=int, help="Override the detected peak count")
+    run.add_argument("--fast", action="store_true",
+                     help="Use fitburst's analytic Jacobian for a preview. Check with a standard fit.")
     run.add_argument("--initial", type=Path, help="Fit with a complete edited seed JSON")
     run.add_argument("--scatter", action=argparse.BooleanOptionalAction,
                      help="Compare fixed and free scattering (default unless using --initial)")

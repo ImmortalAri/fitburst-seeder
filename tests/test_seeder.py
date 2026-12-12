@@ -9,6 +9,7 @@ import h5py
 import numpy as np
 from fitburst.analysis.fitter import LSFitter
 from fitburst.analysis.model import SpectrumModeler
+from scipy.stats import norm, t
 
 from fitburst_seeder import fit
 from fitburst_seeder.demo import inject, make_demo
@@ -41,6 +42,54 @@ class Selector(unittest.TestCase):
         for variance, count in [(np.ones(64), 2), (np.where(profile > 0, 36., 1.), 1)]:
             _, _, record = select(profile, None, known_rms=1., variance=variance)
             self.assertEqual(record["count"], count)
+
+    def test_separated_in_frequency(self):
+        t = np.arange(72)
+        f = np.linspace(400., 800., 128)
+        pulses = np.exp(-.5*((t - np.array([[27], [32]]))/1.5)**2)
+        data = np.repeat(pulses, 64, axis=0)
+        good = np.ones(len(f), bool)
+        meta = dict(dt_s=1., ref_freq=600.)
+        # The frequency average alone does not resolve the dip.
+        _, peaks, _ = select(data.mean(0), None, known_rms=1/np.sqrt(len(f)),
+                             variance=data.var(0, ddof=1)/len(f))
+        self.assertEqual(len(peaks), 1)
+        for order in (1, -1):
+            obs = Observation(data[::order], f[::order], t, good, meta)
+            seed, record = automatic_parameters(obs, None)
+            self.assertEqual(seed["arrival_time"], [27., 32.])
+            self.assertEqual(record["band_channels"], [128, 64, 64])
+            self.assertGreater(record["slope_rms"], record["height_rms"])
+        # With only one good channel in the upper half, use the full band.
+        good[64:-1] = False
+        _, record = automatic_parameters(Observation(data, f, t, good, meta), None)
+        self.assertEqual(record["band_channels"], [65])
+        self.assertEqual(record["slope_rms"], record["height_rms"])
+
+    def test_search_budget(self):
+        profile = np.tile([-1., 1.], (3, 32))
+        for off, noise, law in [(None, [1.]*3, norm), ((0, 16), None, t(16))]:
+            _, _, record = select(profile, off, known_rms=noise)
+            trials = profile.shape[1] * len(record["scales"])
+            self.assertAlmostEqual(trials * law.sf(record["height_rms"]), .01)
+            self.assertAlmostEqual(3 * trials * law.sf(record["slope_rms"]), .01)
+
+    def test_no_extra_peaks_from_a_change_of_spectrum_alone(self):
+        t = np.arange(64)
+        pulse = 20*np.exp(-.5*((t-32)/6)**2)
+        lo = pulse * (t < 32)
+        hi = pulse - lo
+        _, peaks, _ = select([pulse, 2*lo, 2*hi], None, known_rms=[1., 2., 2.])
+        self.assertEqual(len(peaks), 1)
+
+    def test_scale_ties_use_the_valley(self):
+        t = np.arange(72)
+        a, b = 30*np.exp(-.5*((t - np.array([[27], [36]]))/2.5)**2)
+        _, _, record = select([a+b, 2*a, 2*b], None, known_rms=[1., 2., 2.])
+        # Smoothing by two bins gives taller peaks but a shallower valley.
+        self.assertEqual(record["sigma_bins"], 1)
+        self.assertEqual(record["peaks"], [27, 36])
+        self.assertGreater(record["scales"][1]["contrast_rms"], record["scales"][2]["contrast_rms"])
 
     def test_filtered_spectrum_preserves_mean_and_linear_slope(self):
         freqs = np.arange(400., 801., 100.)
@@ -291,6 +340,18 @@ class Synthetic(unittest.TestCase):
             np.testing.assert_array_equal(arrays["weights"], obs.good_freq.astype(float))
         replay(folder/"scattered")
 
+    def test_fast_keeps_the_integration_grid_and_replays(self):
+        folder = self.root/"preview"
+        with self.assertRaises(ValueError):
+            fit(self.path, folder, fast="false")
+        fit(self.path, folder, fast=True)
+        for trial in (folder, folder/"scattered"):
+            settings = json.loads((trial/"settings.json").read_text())
+            self.assertTrue(settings["exact_jacobian"])
+            self.assertEqual(settings["model"]["factor_freq_upsample"], 8)
+            self.assertEqual(settings["model"]["factor_time_upsample"], 4)
+            replay(trial)
+
     def test_automatic_pair_and_independent_replay(self):
         folder = self.path.parent/"observation-fit"
         self.path.with_name("truth.json").unlink()
@@ -314,6 +375,7 @@ class Synthetic(unittest.TestCase):
             np.testing.assert_allclose(arrays["weights"][good], 1/rms[good])
             self.assertTrue(np.all(arrays["weights"][~good] == 0))
             self.assertTrue(np.isnan(arrays["residual"][~good]).all())
+        self.assertFalse(settings["exact_jacobian"])
         replay(folder)
         replay(folder/"scattered")
         (folder/"initial.json").write_text("{}")

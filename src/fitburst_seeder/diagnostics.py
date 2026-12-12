@@ -17,6 +17,7 @@ from .observation import read
 def plot(folder: Path):
     obs = read(folder / "input.npz")
     result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     p = result["parameters"]
     with np.load(folder / "spectra.npz") as s:
         model, w = s["model"], s["weights"]
@@ -44,7 +45,8 @@ def plot(folder: Path):
         a.set_xlim(edges[0], edges[-1])
     ax.stairs(data, edges, baseline=None, color="white", lw=1.25, zorder=3, label="Data",
               path_effects=[patheffects.withStroke(linewidth=1.68, foreground="#10141b")])
-    ax.plot(t, pred, lw=3.4, color=plt.cm.viridis(1.), label="fitburst")
+    label = "fitburst preview" if settings["exact_jacobian"] else "fitburst"
+    ax.plot(t, pred, lw=3.4, color=plt.cm.viridis(1.), label=label)
     ax.legend(frameon=False, ncol=2, loc="lower right", bbox_to_anchor=(1, 1.04),
               borderaxespad=0, handlelength=2., columnspacing=1.3, fontsize=11.5)
     n = len(p["arrival_time"])

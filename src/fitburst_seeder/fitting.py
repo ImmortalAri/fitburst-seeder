@@ -50,14 +50,24 @@ def initial_parameters(obs, rms, count, offpulse):
 def automatic_parameters(obs, offpulse):
     # Native columns preserve white noise. Only the time labels are aligned.
     rows = obs.data[obs.good_freq]
-    noise = 1 / np.sqrt(len(rows)) if offpulse is None else None
-    variance = rows.var(axis=0, ddof=1) / len(rows)
-    profile, chosen, record = select(rows.mean(axis=0), offpulse, known_rms=noise, variance=variance)
+    freqs = obs.freqs[obs.good_freq]
+    mid = (freqs.min() + freqs.max()) / 2
+    low = freqs < mid
+    # Each band needs at least two good channels to estimate a variance.
+    bands = [rows]
+    if 2 <= low.sum() <= len(rows) - 2:
+        bands.extend([rows[low], rows[~low]])
+    means = [a.mean(axis=0) for a in bands]
+    variance = [a.var(axis=0, ddof=1) / len(a) for a in bands]
+    noise = [1 / np.sqrt(len(a)) for a in bands] if offpulse is None else None
+    profile, chosen, record = select(means, offpulse, known_rms=noise, variance=variance)
+    record.update(split_mhz=float(mid) if len(bands) > 1 else None,
+                  band_channels=[len(a) for a in bands])
     if not len(chosen):
         return None, record
     grid = obs.aligned_times()[obs.good_freq].mean(axis=0)
     # First log-frequency moment at the same smoothing scale as the peaks.
-    x = np.log(obs.freqs[obs.good_freq] / obs.meta["ref_freq"])
+    x = np.log(freqs / obs.meta["ref_freq"])
     u = x - x.mean()
     tilt = (u @ rows) / (u @ u)
     if offpulse is not None:
@@ -203,7 +213,7 @@ def run(obs, p, config, folder):
 
 
 def fit(path, out=None, count=None, offpulse=None, upsample=None, initial=None, scatter=None,
-        unit_noise=False):
+        unit_noise=False, fast=False):
     """Fit one observation. Explicit noise arguments override its noise metadata.
 
     Return the selected parameters, or None for no detection. With an edited
@@ -214,6 +224,8 @@ def fit(path, out=None, count=None, offpulse=None, upsample=None, initial=None, 
     initial = Path(initial) if initial is not None else None
     if scatter is None:
         scatter = initial is None
+    if type(fast) is not bool:
+        raise ValueError("fast must be a boolean")
     if upsample is None:
         upsample = (8, 4)
     if len(upsample) != 2 or any(type(v) is not int for v in upsample):
@@ -265,7 +277,9 @@ def fit(path, out=None, count=None, offpulse=None, upsample=None, initial=None, 
     config = dict(source,
                   python=platform.python_version(), fitburst=pkg.version,
                   commit=install.get("vcs_info", {}).get("commit_id"),
-                  model=model, exact_jacobian=False)
+                  model=model, exact_jacobian=fast)
+    if fast:
+        print("Fast preview uses fitburst's analytic derivatives. Verify with a standard fit.")
     first = run(obs, p, config, out)
     if first is None:
         raise RuntimeError(f"fitburst returned no solver result. See {out / 'fitburst.log'}")

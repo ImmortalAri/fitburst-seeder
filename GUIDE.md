@@ -32,6 +32,7 @@ The demo defaults to two scattered pulses. Use `--case train` for
 | `--unit-noise` | Use unit off-pulse RMS in every good channel. |
 | `--upsample F T` | Integrate over F frequency and T time sub-bins per pixel. The default is 8 and 4. |
 | `--components N` | Use N positive peaks ranked by prominence. |
+| `--fast` | Preview the fit with fitburst's analytic Jacobian. |
 | `--initial FILE` | Use a complete edited copy of `initial.json`. |
 | `--no-scatter` | Skip the second fit. |
 | `--scatter` | Compare both models. This is the default unless you supply an edited seed. |
@@ -53,6 +54,20 @@ A narrow pulse can lie between integration points. Its fitted amplitude
 can then increase as its width shrinks. A nearly unchanged reduced χ²
 does not establish a reliable width.
 
+### Fast preview
+
+```sh
+seeder fit burst.npz --fast --out preview
+seeder fit burst.npz --out standard
+```
+
+The Python option is `fast=True`. Both commands use the same peak search,
+samples, weights, integration grid and scattering comparison. The preview
+changes [how fitburst computes derivatives](METHODS.md#fit). This can
+change the solution, especially for narrow pulses or significant
+intra-channel smearing. Use the standard run for measurements. When you
+fit both models, check the two `choice.json` files before comparing parameters.
+
 ## Read a run
 
 The default command prints the selected result and plot. The Gaussian
@@ -69,6 +84,13 @@ An unavailable comparison leaves the Gaussian for inspection.
 | `spectra.npz` | Initial model, final model, data minus model and channel weights |
 | `diagnostic.png` | Pulse profile, dynamic spectra and residuals |
 | `fitburst.log` | Upstream solver output |
+
+In `settings.json`, `exact_jacobian` is true for a fast preview.
+For automatic starts, `selection` lists the peaks retained at each scale
+and the minimum full-profile contrast used to break count ties.
+`band_channels` and `band_rms` give the channel counts and profile noise
+in order of full band, lower half, upper half. A single entry means only
+the full band was used.
 
 The profile is a weighted sum divided by its expected noise RMS under
 independent channel noise. With inverse RMS weights $w_k$, the plotted value is

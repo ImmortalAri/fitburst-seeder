@@ -59,6 +59,7 @@ residual DM from 0.133 to 0.079 pc cm⁻³. [Inspect both fits](METHODS.md#two-s
 
 </details>
 
+- [Fast preview](GUIDE.md#fast-preview)
 - [Run options and Python API](GUIDE.md)
 - [What happens when two pulses overlap?](METHODS.md#two-overlapping-pulses)
 - [How to cite the software](GUIDE.md#citation)

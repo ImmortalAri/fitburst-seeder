@@ -84,33 +84,56 @@ and compare the parameters.
 [selection.py](src/fitburst_seeder/selection.py) searches the unweighted
 mean of $G$ good channels. A candidate must rise above the noise.
 To declare two peaks, require a significant fall followed by a significant
-rise between them. This rejects small ripples on a broad pulse.
+rise between them. A faint companion can be much clearer in part of
+the band. Measure the changes in the full profile and in two halves
+split midway between the lowest and highest good channel centres.
+A channel at the midpoint belongs to the upper half. If either half
+has fewer than two good channels, use the full profile alone.
+
+Only full-band maxima can seed components. At each step use the
+strongest change in the direction seen in the full profile. The
+fall and the rise can come from different halves. This lets a pulse
+at high frequency fade before a second pulse appears at low frequency.
 
 With `offpulse`, set $s$ to the root mean square of the profile in the
 $m$ designated columns. Zero these columns only in the detection copy
 to separate the noise estimate from the samples being searched.
 With `unit_noise`, set $m=0$ and $s=1/\sqrt{G}$. This assumes independent
-channels already scaled to unit off-pulse RMS.
+channels already scaled to unit off-pulse RMS. Compute $s$ and $G$
+separately for each profile.
 
 Search $N$ columns at native resolution and after Gaussian smoothing
 with standard deviations 1, 2, 4, … samples while the kernel FWHM fits
 in $N-m$ samples. Doubling the width samples a range of pulse durations.
-Let $S$ count all scales, including the native profile.
+Let $S$ count all scales, including the native profile, and $B$ the
+number of profiles (one or three).
 
 ```text
+use Student t with m degrees of freedom, or standard normal for known noise
 c = upper quantile with one-sided probability 0.01 / (N S)
-    use Student t with m degrees of freedom, or standard normal for known noise
+d = upper quantile with one-sided probability 0.01 / (B N S)
 for each unit-sum kernel h, including the unit impulse:
-    f = convolve(profile, h) with zero extension
-    z = f / (s × norm(h))
-    slope = diff(f) / slope_noise(h)
+    for each band:
+        f = convolve(profile, h) with zero extension
+        slope = diff(f) / slope_noise(h)
+    z = full-band f / (full-band s × norm(h))
+    sign = sign of each full-band slope
+    change = sign × max over bands of (sign × slope)
     visit interior maxima with z >= c outside the noise interval, highest first
     keep a maximum if, between it and every peak retained at this scale,
-        a slope <= -c precedes a slope >= c in time
+        a change <= -d precedes a change >= d in time
 choose the scale with the most peaks
-break ties by the highest minimum z among its peaks, then by finer scale
+break ties by the largest minimum contrast, then by finer scale
 return the retained columns in time order
 ```
+
+To compare tied scales, measure every retained peak above zero in
+the full profile $z$. Also measure each adjacent pair from the bottom
+of its intervening valley to the lower peak. Use the smallest of these
+heights. For a single peak this is just its height. For a pair this
+prevents two peaks that almost merge under smoothing from winning on
+height alone. This contrast ranks scales. It carries no additional test
+or significance threshold.
 
 Choosing one scale avoids counting a peak twice. It can miss a narrow
 secondary next to a broad pulse. Endpoints cannot be peaks.
@@ -147,12 +170,15 @@ norm used here.
 - Under pure noise, a detection requires at least one threshold crossing. Summing
   the one-sided probabilities over at most $NS$ trials gives an upper
   bound of 1% per cutout.
-- For a single pulse assume the expected filtered profile at each scale
-  rises to one mode and then falls. A fall followed by a rise requires a
-  wrong-direction step. At each position that direction is fixed by
-  the expected mode. The same bound over $(N-1)S$ steps limits splitting.
+- For a single pulse assume that at each scale the expected profiles
+  all rise to a common mode and then fall. A fall followed by a rise
+  requires a wrong-direction step in at least one band. The mode fixes
+  which direction is wrong at each position. Summing over at most
+  $B(N-1)S$ steps gives a 1% upper bound on splitting under this assumption.
 
-Neither argument requires independent filters. Time correlations,
+Neither argument requires independent bands or filters. Scattering
+and residual dispersion can shift the mode across the band, invalidating
+the second bound even for a single component. Time correlations,
 a contaminated noise window, signal-dependent noise, interference or
 a baseline offset can invalidate the bounds. The local variance check
 does not restore a known false-split rate in those cases.
@@ -202,11 +228,21 @@ minimizes the weighted sum of squared residuals over every good pixel.
 Each row gets inverse off-pulse mean-square weight, or equal weight
 for unit noise. Zeroing columns for peak selection never changes this fit.
 
-The built-in two-point Jacobian (`exact_jacobian=False`) differentiates
-the integrated residual. The [analytic width derivative](https://github.com/CHIMEFRB/fitburst/blob/11a049f5cb449235810b5bebdbb26e20b6f5790c/fitburst/routines/derivative.py#L550-L575)
-uses a squared mean offset, which generally differs from averaging
-derivatives over sub-bins. Upstream uncertainties still use an analytic
-Hessian with an approximate fallback. Treat them as provisional.
+The standard seeder run calls `LSFitter.fit(exact_jacobian=False)` for
+two-point differences of the integrated residual. [Fast preview](GUIDE.md#fast-preview)
+sets `exact_jacobian=True` in both trials, the default when calling
+`LSFitter.fit()` directly. This avoids a model evaluation for each
+perturbed parameter. The physical model and fit pixels stay fixed.
+
+The word `exact` is the upstream option name. For a Gaussian with
+sub-bin intensities $M_i$ and time offsets $u_i$, the derivative of the
+pixel mean with respect to width $\sigma$ is
+$\overline{u_i^2 M_i}/\sigma^3$. The [analytic derivative](https://github.com/CHIMEFRB/fitburst/blob/11a049f5cb449235810b5bebdbb26e20b6f5790c/fitburst/routines/derivative.py#L550-L575)
+uses $\bar u^2\bar M/\sigma^3$. These can differ substantially when
+the pulse varies across a pixel. A successful preview can give different
+parameters or a different scattering choice. In either mode, upstream
+uncertainties use an analytic Hessian with an approximate fallback.
+Treat them as provisional.
 
 ## Scattering
 
@@ -301,11 +337,11 @@ average so that one channel with a small estimated RMS cannot dominate it.
 
 1. Open `seeder-demo/fit/settings.json`. Under `selection.scales` the
    native profile gives one accepted peak. Gaussian smoothing with σ of
-   1, 2, 4 and 8 samples gives 2, 4, 5 and 2 peaks. At four samples
-   the second pulse has a significant rise and fall. At larger widths
-   neighbouring peaks merge.
-2. In `initial.json` the second peak starts at column 90, or
-   $(90-112)\times0.128=-2.816$ ms. Its power is concentrated low in
+   1, 2, 4 and 8 samples gives 3, 5, 5 and 3 peaks. Of the two scales
+   with five peaks, the two-sample scale has the larger minimum contrast
+   (10.26 versus 3.89 in filtered noise units).
+2. In `initial.json` the second peak starts at column 89, or
+   $(89-112)\times0.128=-2.944$ ms. Its power is concentrated low in
    the band. Dispersion and scattering shift the observed maximum later
    than the intrinsic arrival at 600 MHz.
 3. The Gaussian fit and the free fit both have five components. Adding
@@ -316,8 +352,8 @@ average so that one channel with a small estimated RMS cannot dominate it.
 | Arrival at 600 MHz (ms) | Peak estimate | Gaussian fit | Free tail fit | Injected |
 | --- | ---: | ---: | ---: | ---: |
 | First | −5.632 | −5.354 | −5.546 | −5.600 |
-| Second | −2.816 | −3.027 | −3.202 | −3.200 |
-| Third | 0.128 | 0.210 | 0.017 | 0.000 |
+| Second | −2.944 | −3.027 | −3.202 | −3.200 |
+| Third | 0.000 | 0.210 | 0.017 | 0.000 |
 | Fourth | 2.176 | 2.520 | 2.332 | 2.300 |
 | Fifth | 5.632 | 5.332 | 5.102 | 5.100 |
 
@@ -340,13 +376,13 @@ in the pulse train. The following paths are relative to `pair/`.
 ![Profiles, spectra and residuals of the two scattered pulses](docs/pair.png)
 
 1. In `fit/settings.json`, `selection.scales` lists one peak on the
-   unsmoothed profile. Smoothing with σ of 2, 4 or 8 samples retains two.
-   At 8 samples the weaker peak has the largest standardized height
-   among these three scales. The retained columns are 88 and 130.
-2. Time zero is column 112. Column 130 gives
-   $(130-112)\times0.128=2.304$ ms. This is a peak in the band average.
-   It includes dispersive delay and scattering. The fitted arrival
-   refers to the intrinsic pulse at 600 MHz.
+   unsmoothed profile. Smoothing with σ of 2, 4, 8 or 16 samples retains two.
+   At 16 samples the dip is only 0.06 filtered noise units deep.
+   At 4 samples it is 35.46 units deep. This scale wins the tie.
+2. The peaks are at columns 88 and 129. Time zero is column 112,
+   so the second peak starts at $(129-112)\times0.128=2.176$ ms.
+   This is the maximum of the smoothed band average. Scattering
+   can move it well past the intrinsic arrival time.
 3. In `fit/result.json` the Gaussian fit gives residual DM 0.133 pc cm⁻³.
    The second pulse is brightest at low frequencies. A longer dispersive
    delay can account for part of its tail when scattering is fixed at zero.
@@ -358,12 +394,14 @@ in the pulse train. The following paths are relative to `pair/`.
 | Parameter at 600 MHz | First seed | Gaussian fit | Free tail fit |
 | --- | ---: | ---: | ---: |
 | First arrival (ms) | −3.072 | −2.785 | −3.212 |
-| Second arrival (ms) | 2.304 | 1.817 | 1.305 |
-| First intrinsic σ (ms) | 1.233 | 0.539 | 0.453 |
-| Second intrinsic σ (ms) | 1.164 | 1.018 | 0.696 |
+| Second arrival (ms) | 2.176 | 1.817 | 1.305 |
+| First intrinsic σ (ms) | 0.798 | 0.539 | 0.453 |
+| Second intrinsic σ (ms) | 1.099 | 1.018 | 0.696 |
 | Residual DM (pc cm⁻³) | 0 | 0.133 | 0.079 |
 | Scattering time (ms) | 0 | 0 | 0.550 |
 
+The Gaussian profile depends on $\sigma^2$. The table uses absolute
+widths. `result.json` preserves the signs returned by fitburst.
 Open `pair/truth.json` to see the simulation inputs. Replaying a
 trial checks numerical reproducibility. Other solutions may fit equally well.
 
