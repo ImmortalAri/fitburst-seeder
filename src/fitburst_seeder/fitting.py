@@ -36,7 +36,7 @@ def initial_parameters(obs, rms, count, offpulse):
         profiles = obs.data[g]
     profile = np.average(profiles, axis=0, weights=weights)
     peaks, props = find_peaks(profile, prominence=(None, None))
-    ranked = peaks[np.argsort(-props["prominences"])]
+    ranked = peaks[np.argsort(-props["prominences"], kind="stable")]
     # Keep the profile intact for prominence and width, but never seed a
     # component at a column the analyst explicitly designated as noise.
     lo, hi = offpulse if offpulse is not None else (0, 0)
@@ -48,6 +48,7 @@ def initial_parameters(obs, rms, count, offpulse):
 
 
 def automatic_parameters(obs, offpulse):
+    """Start one component per resolved peak, with a first-order spectral slope."""
     # Native columns preserve white noise. Only the time labels are aligned.
     rows = obs.data[obs.good_freq]
     freqs = obs.freqs[obs.good_freq]
@@ -129,11 +130,13 @@ def compare(gaussian, scattered):
     improvement = gaussian["chi2"] - scattered["chi2"]
     reduced = scattered["chi2_reduced"]
     p = float(f.sf(improvement / reduced, 1, scattered["dof"])) if reduced > 0 else None
-    selected = "scattered" if p is not None and p < .001 else "gaussian"
-    return dict(selected=selected, nominal_p=p, delta_chi2=improvement, threshold=.001)
+    threshold = .001
+    selected = "scattered" if p is not None and p < threshold else "gaussian"
+    return dict(selected=selected, nominal_p=p, delta_chi2=improvement, threshold=threshold)
 
 
 def run(obs, p, config, folder):
+    """Run one upstream fit from the supplied seed and save its diagnostics."""
     folder.mkdir(parents=True, exist_ok=False)
     fixed = ["dm_index", "scattering_index"]
     if p["scattering_timescale"] == [0.]:
@@ -204,7 +207,7 @@ def run(obs, p, config, folder):
     if np.any(fwhm_bins < 1):
         print("Review intrinsic widths: at least one FWHM is shorter than a sample.")
     from .diagnostics import plot
-    plot(folder)
+    plot(folder, obs, predicted, fitter.weights, result, config)
     print(f"Saved fit in {folder}")
     if issues:
         print("Review saved fit: " + ", ".join(issues))
@@ -239,6 +242,8 @@ def fit(path, out=None, count=None, offpulse=None, upsample=None, initial=None, 
         raise ValueError("Specify an off-pulse interval or unit noise in metadata or with "
                          "--offpulse START STOP or --unit-noise")
     rms = obs.validate(offpulse)
+    # Keep the saved observation usable on its own, including any noise override.
+    obs.meta.update(offpulse=offpulse, unit_noise=unit_noise)
     if initial is not None:
         p = json.loads(initial.read_text(encoding="utf-8-sig"))
         if not isinstance(p, dict) or not isinstance(p.get("arrival_time"), list):

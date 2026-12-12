@@ -37,8 +37,9 @@ The demo defaults to two scattered pulses. Use `--case train` for
 | `--no-scatter` | Skip the second fit. |
 | `--scatter` | Compare both models. This is the default unless you supply an edited seed. |
 
-An explicit noise option overrides the file. Use one convention.
-If neither is recorded, supply the one appropriate to the observation.
+An explicit noise option overrides the file. The saved `input.npz`
+includes the noise convention used in the fit. If the original has no
+noise information, supply the convention appropriate to the observation.
 The program cannot tell which part of a cutout is free of emission.
 
 The default integration grid is the one used in the example. Test finer
@@ -70,10 +71,11 @@ fit both models, check the two `choice.json` files before comparing parameters.
 
 ## Read a run
 
-The default command prints the selected result and plot. The Gaussian
-fit is in the run directory. If attempted, the free-scattering fit is in
-`scattered/`. The [comparison](METHODS.md#scattering) is in `choice.json`.
-An unavailable comparison leaves the Gaussian for inspection.
+The default command prints the selected result and plot. Look in the
+run directory for the Gaussian fit and in `scattered/` for the second
+fit. In [`choice.json`](METHODS.md#scattering), `nominal_p: null` means
+the comparison was unavailable. In that case the Gaussian is saved for
+inspection. It does not establish zero scattering.
 
 | File in each trial | Contents |
 | --- | --- |
@@ -158,12 +160,20 @@ complex voltages and from downsampled waterfall images.
 
 ## Reproducibility
 
-Keep the original observation, the complete output directory and the
-seeder revision. Replay starts after peak selection. To repeat selection,
-fit the original file again with the same options and compare `selection`
-in `settings.json` and the two `initial.json` files. Settings record the
-Python, NumPy, SciPy and fitburst versions and SHA-256 hashes of the
-observation reader, selector and fitting code.
+Keep the original observation, complete run directory and seeder revision.
+[`seeder replay`](#edit-and-replay) starts from the saved guesses. To
+repeat a default run **including peak selection**, use the saved spectrum
+and its noise settings.
+
+```sh
+seeder fit burst-fit/input.npz --out repeat
+```
+
+If you changed the fit options, supply those again. Compare `selection`
+in `settings.json`, then `initial.json`, `choice.json` and the fitted
+parameters. Settings record Python, NumPy, SciPy and fitburst versions
+and SHA-256 hashes of the reader, selector and fitting code. Numerical
+results can vary across environments.
 
 The dependency pins [fitburst at 11a049f5](https://github.com/CHIMEFRB/fitburst/tree/11a049f5cb449235810b5bebdbb26e20b6f5790c).
 To use the full Python 3.13 dependency lock, run these commands in a

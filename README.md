@@ -1,10 +1,13 @@
 # fitburst seeder
 
-`seeder` [finds resolved peaks](METHODS.md#peak-selection) in the pulse
-profile of a dedispersed fast radio burst. It estimates their arrival
-times, widths and spectra. [fitburst](https://github.com/CHIMEFRB/fitburst)
-fits the original time–frequency pixels, first without scattering and
-then with a [shared scattering time](METHODS.md#scattering).
+`seeder` [finds resolved peaks](METHODS.md#peak-selection) in the
+dedispersed profile of a fast radio burst. Each peak gives one starting
+component with an estimated arrival time, width and spectrum.
+
+[fitburst](https://github.com/CHIMEFRB/fitburst) fits the original
+time–frequency pixels twice, first without scattering and then with a
+shared scattering time. Both fits use the same component count.
+`seeder` [compares the two fits](METHODS.md#scattering) and saves both.
 
 ## Install
 
@@ -24,9 +27,9 @@ Start with an unfitted [NPZ file](METHODS.md#input) containing the intensity,
 channel mask, sample coordinates and observation metadata, including the
 noise convention. No component count or initial parameters are needed.
 
-The command prints the path to the selected `diagnostic.png`. The fit,
-residuals and editable starting values are in `burst-fit/`. Run
-[`seeder replay burst-fit`](GUIDE.md#edit-and-replay) to verify both fits.
+The command prints the path to the selected `diagnostic.png`. Check the
+residuals for missed pulses. Both fits and their editable starting
+values are in `burst-fit/`. [Replay them directly with fitburst](GUIDE.md#edit-and-replay).
 
 ## A pulse train
 

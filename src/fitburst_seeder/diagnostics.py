@@ -1,34 +1,24 @@
 """Plot the measured profiles and spectra using the channel weights of the fit."""
-import json
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import patheffects
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.ticker import MaxNLocator
 
-from .observation import read
-
 
 @plt.rc_context({"figure.facecolor": "#10141b", "axes.facecolor": "#10141b",
                  "axes.labelcolor": "#f4f7fb", "text.color": "#f4f7fb",
                  "xtick.color": "#f4f7fb", "ytick.color": "#f4f7fb", "font.size": 11.75})
-def plot(folder: Path):
-    obs = read(folder / "input.npz")
-    result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
-    settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+def plot(folder, obs, model, weights, result, settings):
     p = result["parameters"]
-    with np.load(folder / "spectra.npz") as s:
-        model, w = s["model"], s["weights"]
-    w2 = w**2
+    w2 = weights**2
     dt = obs.meta["dt_s"] * 1000
     t = 1000 * np.average(obs.aligned_times(), axis=0, weights=w2)
     edges = np.r_[t - dt/2, t[-1] + dt/2]
 
     # The sum of intensities with inverse-variance weights has RMS ||w||.
     def profile(a):
-        return w2 @ a / np.linalg.norm(w)
+        return w2 @ a / np.linalg.norm(weights)
 
     data, pred = profile(obs.data), profile(model)
     fig = plt.figure(figsize=(10.5, 8.05))
@@ -62,7 +52,7 @@ def plot(folder: Path):
     rx.set_xlabel("Time (ms)")
 
     # Group adjacent rows for display. A bin with no good channels stays blank.
-    ix = np.linspace(0, len(w), min(96, len(w))+1, dtype=int)
+    ix = np.linspace(0, len(weights), min(96, len(weights))+1, dtype=int)
     f_edges = obs.freqs[0] + (obs.freqs[1] - obs.freqs[0]) * (ix - .5)
     norm = np.sqrt(np.add.reduceat(w2, ix[:-1]))
     norm[norm == 0] = np.nan

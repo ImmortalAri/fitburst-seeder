@@ -119,7 +119,8 @@ for each unit-sum kernel h, including the unit impulse:
     z = full-band f / (full-band s × norm(h))
     sign = sign of each full-band slope
     change = sign × max over bands of (sign × slope)
-    visit interior maxima with z >= c outside the noise interval, highest first
+    visit interior maxima with z >= c outside the noise interval,
+        highest first, then earliest for equal heights
     keep a maximum if, between it and every peak retained at this scale,
         a change <= -d precedes a change >= d in time
 choose the scale with the most peaks
@@ -220,7 +221,8 @@ slope can be biased by strong curvature, overlapping pulses or a
 residual sweep. fitburst varies all three spectral parameters.
 
 A manual count ranks positive peaks by prominence on an inverse-variance
-weighted profile and starts with a flat spectrum at each peak height.
+weighted profile. Earlier peaks win ties. Each starts with a flat spectrum
+at its peak height.
 For staggered clocks it interpolates onto a common grid for initialization
 only. An edited seed skips both searches.
 
@@ -229,7 +231,7 @@ only. An edited seed skips both searches.
 | `arrival_time`, `burst_width` | Arrival and intrinsic Gaussian σ in seconds, one per component |
 | `amplitude`, `spectral_index`, `spectral_running` | $a,\gamma,\beta$ in $10^a\exp(\gamma x+\beta x^2)$, $x=\ln(\nu/r)$, one per component |
 | `ref_freq` | Fixed reference $r$ in MHz, repeated per component |
-| `dm`, `scattering_timescale` | Shared residual DM and scattering time at $r$ in seconds, each a one-element list |
+| `dm`, `scattering_timescale` | Shared residual DM (pc cm⁻³) and scattering time at $r$ (s), each a one-element list |
 | `dm_index`, `scattering_index` | Fixed at `[-2.]` and `[-4.]` |
 
 [LSFitter](https://github.com/CHIMEFRB/fitburst/blob/11a049f5cb449235810b5bebdbb26e20b6f5790c/fitburst/analysis/fitter.py#L268-L314)
@@ -325,7 +327,6 @@ scattering can compensate for each other.
 ```sh
 seeder demo --case train
 seeder replay seeder-demo/fit
-seeder replay seeder-demo/fit/scattered
 ```
 
 The [generator](src/fitburst_seeder/demo.py) writes a synthetic observation
@@ -375,7 +376,6 @@ illustrates that limitation.
 ```sh
 seeder demo --case pair --out pair
 seeder replay pair/fit
-seeder replay pair/fit/scattered
 ```
 
 This example uses two pulses with different spectra, a common tail

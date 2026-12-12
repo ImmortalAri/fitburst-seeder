@@ -89,7 +89,7 @@ def select(profile, offpulse, *, known_rms=None, variance=None):
                 record["negative_peak"] = dict(column=i, sigma_bins=width, height_rms=float(z[i]))
         peaks = maxima(z)
         kept = []
-        for i in peaks[np.argsort(-z[peaks])]:
+        for i in peaks[np.argsort(-z[peaks], kind="stable")]:
             if all(has_valley(slope, i, j, threshold) for j in kept):
                 kept.append(int(i))
         # Choose one scale. Break count ties by the smallest height above

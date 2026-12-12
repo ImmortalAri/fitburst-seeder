@@ -136,7 +136,8 @@ def read(path: Path):
         meta = json.loads(raw.item())
         if not isinstance(meta, dict):
             raise ValueError("Expected a JSON object in metadata")
-        if any(np.iscomplexobj(f[k]) for k in ("data", "freqs", "times")):
+        data, freqs, times = f["data"], f["freqs"], f["times"]
+        if any(np.iscomplexobj(a) for a in (data, freqs, times)):
             raise ValueError("Complex voltages are unsupported")
-        return Observation(f["data"].astype(float), f["freqs"].astype(float),
-                           f["times"].astype(float), f["good_freq"], meta)
+        return Observation(np.asarray(data, float), np.asarray(freqs, float),
+                           np.asarray(times, float), f["good_freq"], meta)

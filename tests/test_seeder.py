@@ -214,6 +214,10 @@ class Synthetic(unittest.TestCase):
         self.obs.data[1, 0] = np.nan
         with self.assertRaises(ValueError):
             self.obs.validate([0, 48])
+        self.obs.data = self.obs.data.astype(complex)
+        self.obs.save(self.path)
+        with self.assertRaisesRegex(ValueError, "Complex voltages"):
+            read(self.path)
 
     def test_missing_metadata(self):
         del self.obs.meta["dm_incoherent"]
@@ -280,6 +284,21 @@ class Synthetic(unittest.TestCase):
         self.assertTrue(settings["unit_noise"])
         self.assertIsNone(settings["offpulse"])
 
+    def test_saved_input_keeps_noise_override(self):
+        self.obs.data[:] = np.tile([-.1, .1], self.obs.data.shape[1] // 2)
+        self.obs.save(self.path)
+        original = self.path.read_bytes()
+        first, second = self.root/"first", self.root/"second"
+        self.assertIsNone(fit(self.path, first, unit_noise=True))
+        unit = read(first/"input.npz").meta
+        self.assertTrue(unit["unit_noise"])
+        self.assertIsNone(unit["offpulse"])
+        self.assertIsNone(fit(first/"input.npz", second, offpulse=(0, 32)))
+        measured = read(second/"input.npz").meta
+        self.assertFalse(measured["unit_noise"])
+        self.assertEqual(measured["offpulse"], [0, 32])
+        self.assertEqual(self.path.read_bytes(), original)
+
     def test_edited_seed_validation(self):
         seed, _ = automatic_parameters(self.obs, [0, 48])
         validate_seed(seed, 2, 600.)
@@ -338,6 +357,20 @@ class Synthetic(unittest.TestCase):
                 fit(self.path, folder, offpulse=(0, 48), upsample=(8, 4))
         self.assertTrue((folder/"failure.json").is_file())
         self.assertFalse((folder/"result.json").exists())
+
+    def test_failed_second_fit_cannot_establish_zero_scattering(self):
+        folder = self.root/"partial"
+        solve = LSFitter.fit
+
+        def gaussian_only(fitter, **kwargs):
+            if "scattering_timescale" not in fitter.fit_parameters:
+                solve(fitter, **kwargs)
+
+        with patch.object(LSFitter, "fit", gaussian_only):
+            p = fit(self.path, folder)
+        self.assertEqual(p, json.loads((folder/"result.json").read_text())["parameters"])
+        self.assertTrue((folder/"scattered/failure.json").is_file())
+        self.assertIsNone(json.loads((folder/"choice.json").read_text())["nominal_p"])
 
     def test_unit_weights_and_free_scattering_replay(self):
         path = inject(self.root/"tail", "tail")
