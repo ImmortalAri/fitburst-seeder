@@ -1,8 +1,27 @@
 """Estimate resolved peaks in a fast radio burst and run upstream fitburst."""
 import argparse
+import json
 from pathlib import Path
 
-from .fitting import fit
+from .fitting import compare, fit
+from .replay import replay
+
+
+def replay_run(folder):
+    """Verify each saved trial directly, then check the scattering choice."""
+    replay(folder)
+    choice = folder / "choice.json"
+    other = folder / "scattered"
+    if not choice.exists() and not other.exists():
+        return
+    saved = json.loads(choice.read_text(encoding="utf-8"))
+    if saved["nominal_p"] is None:
+        raise RuntimeError("Gaussian replay passed. No valid scattering comparison was saved.")
+    replay(other)
+    trials = [json.loads((d / "result.json").read_text(encoding="utf-8")) for d in (folder, other)]
+    if compare(*trials) != saved:
+        raise ValueError("Scattering choice differs from the verified trial statistics")
+    print("Verified scattering comparison. Selected", saved["selected"])
 
 
 def main():
@@ -40,8 +59,7 @@ def main():
             from .demo import make_demo
             make_demo(**args)
         elif action == "replay":
-            from .replay import replay
-            replay(**args)
+            replay_run(**args)
         else:
             fit(**args)
     except (ValueError, OSError, RuntimeError) as exc:

@@ -11,6 +11,15 @@ from fitburst.analysis.model import SpectrumModeler
 from fitburst.analysis.fitter import LSFitter
 
 
+def file_hash(path):
+    """Hash a spectrum without keeping another copy in memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def replay(folder):
     folder = Path(folder)
     settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
@@ -18,8 +27,7 @@ def replay(folder):
         print("No detection. No fitburst optimization to replay for", folder)
         return None
     for name in ("input.npz", "initial.json"):
-        digest = hashlib.sha256((folder / name).read_bytes()).hexdigest()
-        if digest != settings["replay_sha256"][name]:
+        if file_hash(folder / name) != settings["replay_sha256"][name]:
             raise ValueError(f"{name} changed since fitting. Start a new fit to use edited inputs.")
     seed = json.loads((folder / "initial.json").read_text(encoding="utf-8"))
     with np.load(folder / "input.npz", allow_pickle=False) as inp:
@@ -31,6 +39,7 @@ def replay(folder):
     fit.fix_parameter(settings["fixed"])
     # Upstream emits a blank line per component and model evaluation.
     with redirect_stdout(StringIO()) as log:
+        initial = model.compute_model()
         fit.fit(exact_jacobian=settings["exact_jacobian"])
     for line in log.getvalue().splitlines():
         if line.strip():
@@ -46,8 +55,13 @@ def replay(folder):
     expected = json.loads((folder / "result.json").read_text(encoding="utf-8"))
     for key, value in model.get_parameters_dict().items():
         np.testing.assert_allclose(value, expected["parameters"][key], rtol=1e-7, atol=1e-10)
-    np.testing.assert_allclose(fit.results.fun @ fit.results.fun, expected["chi2"], rtol=1e-10)
+    chi2 = fit.results.fun @ fit.results.fun
+    dof = good.sum() * data.shape[1] - len(fit.results.x)
+    np.testing.assert_equal(dof, expected["dof"])
+    np.testing.assert_allclose(chi2, expected["chi2"], rtol=1e-10)
+    np.testing.assert_allclose(chi2 / dof, expected["chi2_reduced"], rtol=1e-10)
     with np.load(folder / "spectra.npz") as saved:
+        np.testing.assert_allclose(initial, saved["initial_model"], rtol=1e-7, atol=1e-9)
         np.testing.assert_allclose(fit.weights, saved["weights"], rtol=1e-12)
         np.testing.assert_allclose(spectrum, saved["model"], rtol=1e-7, atol=1e-9)
         np.testing.assert_allclose((data-spectrum)[good], saved["residual"][good],

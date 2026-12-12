@@ -25,7 +25,8 @@ channel mask, sample coordinates and observation metadata, including the
 noise convention. No component count or initial parameters are needed.
 
 The command prints the path to the selected `diagnostic.png`. The fit,
-residuals and editable starting values are in `burst-fit/`.
+residuals and editable starting values are in `burst-fit/`. Run
+[`seeder replay burst-fit`](GUIDE.md#edit-and-replay) to verify both fits.
 
 ## A pulse train
 

@@ -90,7 +90,9 @@ For automatic starts, `selection` lists the peaks retained at each scale
 and the minimum full-profile contrast used to break count ties.
 `band_channels` and `band_rms` give the channel counts and profile noise
 in order of full band, lower half, upper half. A single entry means only
-the full band was used.
+the full band was used. A non-null `negative_peak` locates the deepest
+[negative feature](METHODS.md#negative-excursions) that passed the
+same height test. Check the baseline, noise and interference there.
 
 The profile is a weighted sum divided by its expected noise RMS under
 independent channel noise. With inverse RMS weights $w_k$, the plotted value is
@@ -108,14 +110,24 @@ If there is no significant peak, `result.json` records `no_detection` and
 the solver never starts. When a fit fails, check `failure.json` or the
 termination message in `result.json`. Check `valid`, `issues`,
 `intrinsic_fwhm_bins` and the residuals before using the parameters.
-The plot marks a trial for review if it has reported issues or any
-intrinsic FWHM below one sample.
+`valid` covers solver convergence and basic parameter checks. It cannot
+establish that a width is resolved or the component count is unique.
+The plot marks a trial for review if it has reported issues, a significant
+negative feature or an intrinsic FWHM below one sample.
 
 ## Edit and replay
 
-`seeder replay DIR` verifies the input and seed hashes, then
-[calls fitburst directly](src/fitburst_seeder/replay.py). It compares
-the parameters, weights, model and residuals with the saved trial.
+```sh
+seeder replay burst-fit
+```
+
+Replay checks the input and seed hashes, then [calls fitburst
+directly](src/fitburst_seeder/replay.py) from the saved starts. It compares
+the starting and final models, parameters, weights, residuals and fit
+statistics. For a two-trial run it verifies both fits and checks the
+decision in `choice.json`. An unavailable comparison is reported as such.
+To repeat a single trial without importing seeder, run
+`python src/fitburst_seeder/replay.py burst-fit/scattered` from a checkout.
 
 Edit a **copy** of `initial.json` and start a new run. An edited seed
 fits its stated model directly. A positive scattering time starts a
@@ -145,6 +157,13 @@ appropriate to the channel delay span. These intensity files differ from
 complex voltages and from downsampled waterfall images.
 
 ## Reproducibility
+
+Keep the original observation, the complete output directory and the
+seeder revision. Replay starts after peak selection. To repeat selection,
+fit the original file again with the same options and compare `selection`
+in `settings.json` and the two `initial.json` files. Settings record the
+Python, NumPy, SciPy and fitburst versions and SHA-256 hashes of the
+observation reader, selector and fitting code.
 
 The dependency pins [fitburst at 11a049f5](https://github.com/CHIMEFRB/fitburst/tree/11a049f5cb449235810b5bebdbb26e20b6f5790c).
 To use the full Python 3.13 dependency lock, run these commands in a

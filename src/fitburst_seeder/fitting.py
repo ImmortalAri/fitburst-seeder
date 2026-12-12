@@ -1,5 +1,4 @@
 """Initialize resolved peaks automatically and hand the entire fit to fitburst."""
-import hashlib
 import json
 import platform
 from contextlib import redirect_stdout
@@ -14,6 +13,7 @@ from fitburst.analysis.model import SpectrumModeler
 from fitburst.analysis.fitter import LSFitter
 
 from .observation import read
+from .replay import file_hash
 from .selection import FWHM, kernel, select
 
 
@@ -140,8 +140,7 @@ def run(obs, p, config, folder):
         fixed.append("scattering_timescale")
     write_json(folder / "initial.json", p)
     obs.save(folder / "input.npz")
-    digests = {name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
-               for name in ("input.npz", "initial.json")}
+    digests = {name: file_hash(folder / name) for name in ("input.npz", "initial.json")}
     write_json(folder / "settings.json", dict(config, fixed=fixed, observation=obs.meta,
                                               replay_sha256=digests))
 
@@ -253,7 +252,16 @@ def fit(path, out=None, count=None, offpulse=None, upsample=None, initial=None, 
     else:
         p, selection = automatic_parameters(obs, offpulse)
         count = selection["count"]
-    source = dict(source=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+    dip = selection.get("negative_peak")
+    if dip:
+        print(f"Check baseline and noise: {dip['height_rms']:.2f} RMS at column {dip['column']} "
+              f"with smoothing sigma = {dip['sigma_bins']} samples.")
+    # Record the source actually imported, including edits in a local checkout.
+    code = {name: file_hash(Path(__file__).with_name(name))
+            for name in ("observation.py", "selection.py", "fitting.py")}
+    source = dict(source=path.name, sha256=file_hash(path),
+                  seeder_sha256=code, python=platform.python_version(),
+                  numpy=np.__version__, scipy=distribution("scipy").version,
                   offpulse=offpulse, unit_noise=unit_noise, selection=selection)
     if p is None:
         out.mkdir(parents=True, exist_ok=False)
@@ -274,8 +282,7 @@ def fit(path, out=None, count=None, offpulse=None, upsample=None, initial=None, 
                  factor_time_upsample=upsample[1])
     pkg = distribution("fitburst")
     install = json.loads(pkg.read_text("direct_url.json") or "{}")
-    config = dict(source,
-                  python=platform.python_version(), fitburst=pkg.version,
+    config = dict(source, fitburst=pkg.version,
                   commit=install.get("vcs_info", {}).get("commit_id"),
                   model=model, exact_jacobian=fast)
     if fast:

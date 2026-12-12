@@ -1,4 +1,5 @@
 """Run with python -m unittest discover -s tests -v after installation."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -12,6 +13,7 @@ from fitburst.analysis.model import SpectrumModeler
 from scipy.stats import norm, t
 
 from fitburst_seeder import fit
+from fitburst_seeder.__main__ import replay_run
 from fitburst_seeder.demo import inject, make_demo
 from fitburst_seeder.fitting import (automatic_parameters, compare, initial_parameters,
                                      scattering_seed, validate_seed)
@@ -21,6 +23,20 @@ from fitburst_seeder.selection import has_valley, select
 
 
 class Selector(unittest.TestCase):
+    def test_negative_excursion_is_diagnostic_only(self):
+        y = np.zeros(128)
+        y[40] = 10.
+        _, _, positive = select(y, None, known_rms=1.)
+        self.assertIsNone(positive["negative_peak"])
+        y[88] = -12.
+        _, peaks, record = select(y, None, known_rms=1.)
+        self.assertEqual(peaks.tolist(), positive["peaks"])
+        self.assertEqual(record["negative_peak"], dict(column=88, sigma_bins=0, height_rms=-12.))
+        y[80:] = np.tile([-1., 1.], 24)
+        y[88] = -40.
+        _, _, record = select(y, (80, 128))
+        self.assertIsNone(record["negative_peak"])
+
     def test_ordered_slopes(self):
         slopes = np.array([8., -6., 2., 7., -9.])
         self.assertTrue(has_valley(slopes, 4, 1, 5.))
@@ -350,7 +366,7 @@ class Synthetic(unittest.TestCase):
             self.assertTrue(settings["exact_jacobian"])
             self.assertEqual(settings["model"]["factor_freq_upsample"], 8)
             self.assertEqual(settings["model"]["factor_time_upsample"], 4)
-            replay(trial)
+        replay_run(folder)
 
     def test_automatic_pair_and_independent_replay(self):
         folder = self.path.parent/"observation-fit"
@@ -376,8 +392,17 @@ class Synthetic(unittest.TestCase):
             self.assertTrue(np.all(arrays["weights"][~good] == 0))
             self.assertTrue(np.isnan(arrays["residual"][~good]).all())
         self.assertFalse(settings["exact_jacobian"])
-        replay(folder)
-        replay(folder/"scattered")
+        self.assertEqual(settings["sha256"], hashlib.sha256(original).hexdigest())
+        self.assertEqual(settings["numpy"], np.__version__)
+        self.assertEqual(set(settings["seeder_sha256"]), {"fitting.py", "observation.py", "selection.py"})
+        replay_run(folder)
+        choice = json.loads((folder/"choice.json").read_text())
+        choice["selected"] = "gaussian"
+        (folder/"choice.json").write_text(json.dumps(choice))
+        with patch("fitburst_seeder.__main__.replay") as checked:
+            with self.assertRaisesRegex(ValueError, "Scattering choice"):
+                replay_run(folder)
+            self.assertEqual(checked.call_count, 2)
         (folder/"initial.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "changed since fitting"):
             replay(folder)

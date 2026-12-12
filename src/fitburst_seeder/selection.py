@@ -57,7 +57,12 @@ def select(profile, offpulse, *, known_rms=None, variance=None):
     threshold = law.isf(tail / bands)
     record = dict(method="automatic", alpha=ALPHA, rms=float(noise[0]),
                   band_rms=noise.tolist(), height_rms=float(height),
-                  slope_rms=float(threshold), scales=[])
+                  slope_rms=float(threshold), negative_peak=None, scales=[])
+
+    def maxima(z):
+        peaks, _ = find_peaks(z, height=height)
+        return peaks[(peaks < lo) | (peaks >= hi)]
+
     best = (-1, 0.)
     for width in scales:
         h = kernel(size, width)
@@ -75,8 +80,14 @@ def select(profile, offpulse, *, known_rms=None, variance=None):
         # A sub-band can support a step only in the full profile's direction.
         sign = np.sign(slopes[0])
         slope = sign * np.max(sign * slopes, axis=0)
-        peaks, _ = find_peaks(z, height=height)
-        peaks = peaks[(peaks < lo) | (peaks >= hi)]
+        # A significant negative feature calls the noise assumptions into
+        # question. Record it without changing the positive peak search.
+        dips = maxima(-z)
+        if dips.size:
+            i = int(dips[np.argmin(z[dips])])
+            if record["negative_peak"] is None or z[i] < record["negative_peak"]["height_rms"]:
+                record["negative_peak"] = dict(column=i, sigma_bins=width, height_rms=float(z[i]))
+        peaks = maxima(z)
         kept = []
         for i in peaks[np.argsort(-z[peaks])]:
             if all(has_valley(slope, i, j, threshold) for j in kept):

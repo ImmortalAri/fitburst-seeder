@@ -183,6 +183,15 @@ a contaminated noise window, signal-dependent noise, interference or
 a baseline offset can invalidate the bounds. The local variance check
 does not restore a known false-split rate in those cases.
 
+### Negative excursions
+
+As a check, apply the same height test to the negative of the full
+profile. A positive intensity signal can only make a negative crossing
+less likely under the stated noise assumptions. Save the most negative
+qualifying minimum with its column and smoothing scale. This warning
+does not change the count, starting values, weights or fit. A clean
+check cannot establish that the noise model is correct.
+
 ## Fit
 
 [The initializer](src/fitburst_seeder/fitting.py) sets the starting

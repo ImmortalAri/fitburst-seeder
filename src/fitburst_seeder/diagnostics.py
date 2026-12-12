@@ -76,7 +76,8 @@ def plot(folder: Path):
     center = np.average(t, weights=pred) if pred.sum() > 0 else np.mean(t)
     spread = np.sqrt(np.average((t-center)**2, weights=pred)) if pred.sum() > 0 else np.ptp(t)
     radius = max(8*dt, 3*spread)
-    review = result["issues"] or min(result["intrinsic_fwhm_bins"]) < 1
+    review = (result["issues"] or min(result["intrinsic_fwhm_bins"]) < 1
+              or settings["selection"].get("negative_peak"))
     label = "fitburst (review)" if review else "fitburst model"
     panels = [(a, "Observation"), (b, label), (a-b, "Data − model")]
     bottom = grid[1, :].subgridspec(2, 3, height_ratios=[1, .054], hspace=.61, wspace=.11)
