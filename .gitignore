@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.env
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Observations and fit products
+data/
+runs/
+seeder-demo/
+*.npz
+*.npy
+*.h5
+*.hdf5
+*.fits
+*.csv
+*.json
+*.png
+*.log

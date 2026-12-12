@@ -1,0 +1,209 @@
+"""Initialize resolved peaks automatically and hand the entire fit to fitburst."""
+import hashlib
+import json
+import platform
+from contextlib import redirect_stdout
+from importlib.metadata import distribution
+from pathlib import Path
+
+import numpy as np
+from scipy.signal import find_peaks, peak_widths
+from fitburst.analysis.model import SpectrumModeler
+from fitburst.analysis.fitter import LSFitter
+
+from .observation import read
+from .selection import FWHM, select
+
+
+def write_json(path, obj):
+    path.write_text(json.dumps(obj, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def initial_parameters(obs, rms, count, offpulse):
+    """Rank positive peaks by prominence when a count is supplied."""
+    g = obs.good_freq
+    aligned = obs.aligned_times()[g]
+    weights = rms[g]**-2
+    grid = np.average(aligned, axis=0, weights=weights)
+    columns = np.arange(grid.size)
+    if obs.times.ndim == 2:
+        common = (grid >= aligned[:, 0].max()) & (grid <= aligned[:, -1].min())
+        grid, columns = grid[common], columns[common]
+        profiles = [np.interp(grid, t, y) for t, y in zip(aligned, obs.data[g])]
+    else:
+        profiles = obs.data[g]
+    profile = np.average(profiles, axis=0, weights=weights)
+    peaks, props = find_peaks(profile, prominence=(None, None))
+    ranked = peaks[np.argsort(-props["prominences"])]
+    # Keep the profile intact for prominence and width, but never seed a
+    # component at a column the analyst explicitly designated as noise.
+    lo, hi = offpulse
+    eligible = (columns < lo) | (columns >= hi)
+    chosen = np.sort(ranked[eligible[ranked] & (profile[ranked] > 0)][:count])
+    if len(chosen) != count:
+        raise ValueError("Too few positive peaks outside the off-pulse interval. Supply --initial.")
+    return peak_parameters(obs, grid, profile, chosen)
+
+
+def automatic_parameters(obs, offpulse):
+    # Native columns preserve white noise. Only the time labels are aligned.
+    g = obs.good_freq
+    profile, chosen, record = select(obs.data[g].mean(axis=0), offpulse)
+    if not len(chosen):
+        return None, record
+    grid = obs.aligned_times()[g].mean(axis=0)
+    return peak_parameters(obs, grid, profile, chosen), record
+
+
+def peak_parameters(obs, grid, profile, chosen):
+    count = len(chosen)
+    widths = peak_widths(profile, chosen, rel_height=0.5)[0]
+    sigma = widths * obs.meta["dt_s"] / FWHM
+    return dict(amplitude=np.log10(profile[chosen]).tolist(), arrival_time=grid[chosen].tolist(),
+                burst_width=sigma.tolist(), spectral_index=[0.] * count,
+                spectral_running=[0.] * count, ref_freq=[obs.meta["ref_freq"]] * count,
+                dm=[0.], dm_index=[-2.], scattering_timescale=[0.], scattering_index=[-4.])
+
+
+def validate_seed(p, count, ref):
+    shared = {"dm", "dm_index", "scattering_index", "scattering_timescale"}
+    separate = {"amplitude", "arrival_time", "burst_width", "spectral_index",
+                "spectral_running", "ref_freq"}
+    if set(p) != shared | separate:
+        raise ValueError(f"Incorrect seed fields: {set(p) ^ (shared | separate)}")
+    for k, v in p.items():
+        if (not isinstance(v, list) or len(v) != (1 if k in shared else count)
+                or not all(type(x) in (float, int) and np.isfinite(x) for x in v)):
+            raise ValueError(f"Invalid parameter list for {k}")
+    if p["ref_freq"] != [ref] * count or p["dm_index"] != [-2.] or p["scattering_index"] != [-4.]:
+        raise ValueError("Keep the observation's reference and the fixed propagation indices")
+    if min(p["burst_width"]) <= 0 or p["scattering_timescale"][0] < 0:
+        raise ValueError("Initial widths must be positive and scattering nonnegative")
+
+
+def run(obs, p, config, folder):
+    folder.mkdir(parents=True, exist_ok=False)
+    fixed = ["dm_index", "scattering_index"]
+    if p["scattering_timescale"] == [0.]:
+        fixed.append("scattering_timescale")
+    write_json(folder / "initial.json", p)
+    obs.save(folder / "input.npz")
+    digests = {name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+               for name in ("input.npz", "initial.json")}
+    write_json(folder / "settings.json", dict(config, fixed=fixed, observation=obs.meta,
+                                              replay_sha256=digests))
+
+    model = SpectrumModeler(obs.freqs, obs.times, **config["model"])
+    model.update_parameters(p)
+    fitter = LSFitter(obs.data, model, obs.good_freq, weighted_fit=True,
+                      weight_range=config["offpulse"])
+    log_path = folder / "fitburst.log"
+    with log_path.open("w", encoding="utf-8") as log, redirect_stdout(log):
+        fitter.fix_parameter(fixed)
+        seed = model.compute_model()
+        seed_chi2 = np.sum(((obs.data - seed) * fitter.weights[:, None])**2)
+        fitter.fit(exact_jacobian=config["exact_jacobian"])
+    # Upstream can catch exceptions internally. Never assume a fit was returned.
+    if not hasattr(fitter, "results"):
+        write_json(folder / "failure.json", {"reason": "No solver result. See fitburst.log."})
+        raise RuntimeError(f"fitburst returned no solver result. See {log_path}")
+    r = fitter.results
+    best = dict(p, **fitter.load_fit_parameters_list(r.x.tolist()))
+    model.update_parameters(best)  # last evaluation may be a perturbed point
+    predicted = model.compute_model()
+    residual = obs.data - predicted
+    weighted = residual * fitter.weights[:, None]
+    np.testing.assert_allclose(weighted.ravel(), r.fun, rtol=1e-10, atol=1e-12)
+    residual[~obs.good_freq] = np.nan
+    np.savez_compressed(folder / "spectra.npz", model=predicted, residual=residual,
+                        weights=fitter.weights, initial_model=seed)
+    dm_total = obs.meta["dm_coherent"] + obs.meta["dm_incoherent"] + best["dm"][0]
+    issues = []
+    if not r.success:
+        issues.append("Solver did not converge")
+    if min(best["burst_width"]) <= 0 or dm_total < 0:
+        issues.append("Nonphysical width or total DM")
+    if "scattering_timescale" not in fixed and best["scattering_timescale"][0] <= 0:
+        issues.append("Free scattering reached the nonpositive Gaussian branch")
+    stats = fitter.fit_statistics
+    errors = stats.get("bestfit_uncertainties")
+    if errors is None or not all(np.all(np.isfinite(v)) for v in errors.values()):
+        issues.append("No finite upstream uncertainties")
+        errors = None
+    dof = int(obs.good_freq.sum() * obs.data.shape[1] - len(r.x))
+    fwhm_bins = np.array(best["burst_width"]) * FWHM / obs.meta["dt_s"]
+    result = dict(parameters=best, dm_total=dm_total, solver_success=bool(r.success),
+                  intrinsic_fwhm_bins=fwhm_bins.tolist(),
+                  termination=r.message, nfev=r.nfev, optimality=float(r.optimality),
+                  n_good=int(obs.good_freq.sum()), dof=dof, chi2_seed=float(seed_chi2),
+                  chi2_null=stats.get("chisq_initial"), chi2=float(2*r.cost),
+                  chi2_reduced=float(2*r.cost/dof), issues=issues,
+                  unvalidated_fitburst_errors=errors)
+    write_json(folder / "result.json", result)
+    print(f"components = {len(best['arrival_time'])}, residual DM = {best['dm'][0]:+.6g}, "
+          f"reduced chi-square = {result['chi2_reduced']:.4f}")
+    if np.any(fwhm_bins < 1):
+        print("Review intrinsic widths: at least one FWHM is shorter than a sample.")
+    from .diagnostics import plot
+    plot(folder)
+    print(f"Saved fit in {folder}")
+    if issues:
+        raise RuntimeError("Review saved fit: " + ", ".join(issues))
+    return best
+
+
+def fit(path, out, count=None, offpulse=None, upsample=None, initial=None, scatter=False):
+    """Save the run and return fitted parameters, or None for no detection."""
+    path, out = Path(path), Path(out)
+    initial = Path(initial) if initial is not None else None
+    if offpulse is None or upsample is None:
+        raise ValueError("Supply off-pulse columns and both integration factors")
+    if len(offpulse) != 2 or len(upsample) != 2:
+        raise ValueError("Expected two off-pulse columns and two integration factors")
+    if (count is not None and count < 1) or min(upsample) < 1:
+        raise ValueError("Component count and both integration factors must be positive")
+    obs = read(path)
+    rms = obs.validate(offpulse)
+    if initial is not None:
+        p = json.loads(initial.read_text(encoding="utf-8-sig"))
+        if not isinstance(p, dict) or not isinstance(p.get("arrival_time"), list):
+            raise ValueError("Expected a parameter dictionary with an arrival_time list")
+        if count is None:
+            count = len(p["arrival_time"])
+        selection = dict(method="edited", count=count)
+    elif count is not None:
+        p = initial_parameters(obs, rms, count, offpulse)
+        selection = dict(method="manual_count", count=count)
+    else:
+        p, selection = automatic_parameters(obs, offpulse)
+        count = selection["count"]
+    source = dict(source=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                  offpulse=offpulse, selection=selection)
+    if p is None:
+        out.mkdir(parents=True, exist_ok=False)
+        obs.save(out / "input.npz")
+        write_json(out / "settings.json", dict(source, observation=obs.meta))
+        write_json(out / "result.json", dict(status="no_detection", count=0, solver_success=None))
+        print("No significant peak. fitburst was not run.")
+        return None
+    if count < 1:
+        raise ValueError("An edited seed must specify at least one component")
+    if obs.good_freq.sum() * obs.data.shape[1] <= 5 * count + 2:
+        raise ValueError("Insufficient observations for the requested free parameters")
+    validate_seed(p, count, obs.meta["ref_freq"])
+    if scatter and p["scattering_timescale"] != [0.]:
+        raise ValueError("--scatter expects a Gaussian first stage. Omit it for a direct free-tau fit.")
+    model = dict(num_components=count, dm_incoherent=obs.meta["dm_incoherent"],
+                 is_dedispersed=True, factor_freq_upsample=upsample[0],
+                 factor_time_upsample=upsample[1])
+    pkg = distribution("fitburst")
+    install = json.loads(pkg.read_text("direct_url.json") or "{}")
+    config = dict(source,
+                  python=platform.python_version(), fitburst=pkg.version,
+                  commit=install.get("vcs_info", {}).get("commit_id"),
+                  model=model, exact_jacobian=False)
+    best = run(obs, p, config, out)
+    if scatter:
+        second = dict(best, scattering_timescale=[float(np.median(best["burst_width"]))])
+        return run(obs, second, config, out / "scattered")
+    return best

@@ -1,0 +1,17 @@
+contourpy==1.4.0
+cycler==0.12.1
+fitburst @ git+https://github.com/CHIMEFRB/fitburst.git@11a049f5cb449235810b5bebdbb26e20b6f5790c
+fonttools==4.69.1
+h5py==3.16.0
+kiwisolver==1.5.1
+matplotlib==3.11.2
+numpy==2.5.5
+packaging==26.4
+pandas==3.1.2
+pillow==13.0.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+pytz==2023.4
+PyYAML==6.0.4
+scipy==1.18.1
+tzdata==2026.6

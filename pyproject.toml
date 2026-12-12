@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fitburst-seeder"
+version = "0.1.0"
+description = "Estimate initial parameters for fast radio burst fits with fitburst"
+authors = [{name = "immortalari"}]
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+    "fitburst @ git+https://github.com/CHIMEFRB/fitburst.git@11a049f5cb449235810b5bebdbb26e20b6f5790c",
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
+    "h5py>=3.8",
+]
+
+[project.scripts]
+seeder = "fitburst_seeder.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
