@@ -7,13 +7,14 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import find_peaks, peak_widths
+from scipy.signal import convolve, find_peaks, peak_widths
+from scipy.special import softmax
 from scipy.stats import f
 from fitburst.analysis.model import SpectrumModeler
 from fitburst.analysis.fitter import LSFitter
 
 from .observation import read
-from .selection import FWHM, select
+from .selection import FWHM, kernel, select
 
 
 def write_json(path, obj):
@@ -55,15 +56,24 @@ def automatic_parameters(obs, offpulse):
     if not len(chosen):
         return None, record
     grid = obs.aligned_times()[obs.good_freq].mean(axis=0)
-    return peak_parameters(obs, grid, profile, chosen), record
+    # First log-frequency moment at the same smoothing scale as the peaks.
+    x = np.log(obs.freqs[obs.good_freq] / obs.meta["ref_freq"])
+    u = x - x.mean()
+    tilt = (u @ rows) / (u @ u)
+    if offpulse is not None:
+        tilt[slice(*offpulse)] = 0.
+    h = kernel(len(profile), record["sigma_bins"])
+    index = convolve(tilt, h, mode="same")[chosen] / profile[chosen]
+    gain = np.exp(index[:, None] * x).mean(axis=1)
+    return peak_parameters(obs, grid, profile, chosen, index, gain), record
 
 
-def peak_parameters(obs, grid, profile, chosen):
+def peak_parameters(obs, grid, profile, chosen, index=None, gain=1.):
     count = len(chosen)
     widths = peak_widths(profile, chosen, rel_height=0.5)[0]
     sigma = widths * obs.meta["dt_s"] / FWHM
-    return dict(amplitude=np.log10(profile[chosen]).tolist(), arrival_time=grid[chosen].tolist(),
-                burst_width=sigma.tolist(), spectral_index=[0.] * count,
+    return dict(amplitude=np.log10(profile[chosen] / gain).tolist(), arrival_time=grid[chosen].tolist(),
+                burst_width=sigma.tolist(), spectral_index=[0.] * count if index is None else index.tolist(),
                 spectral_running=[0.] * count, ref_freq=[obs.meta["ref_freq"]] * count,
                 dm=[0.], dm_index=[-2.], scattering_timescale=[0.], scattering_index=[-4.])
 
@@ -84,13 +94,21 @@ def validate_seed(p, count, ref):
         raise ValueError("Initial widths must be positive and scattering nonnegative")
 
 
-def scattering_seed(p):
-    """Match area, mean and variance at the reference frequency before truncation."""
+def scattering_seed(p, freqs):
+    """Match area, mean and variance after dedispersion, before sampling."""
     width = np.abs(p["burst_width"])
-    tau = width.min() / np.sqrt(2)
+    ratio = freqs / p["ref_freq"][0]
+    x = np.log(ratio)
+    spectrum = np.outer(p["spectral_index"], x) + np.outer(p["spectral_running"], x**2)
+    weights = softmax(spectrum, axis=1)
+    scale = ratio**p["scattering_index"][0]
+    # First and second raw moments of an exponential with mean scale are scale and 2 scale².
+    mean = weights @ scale
+    variance = 2 * (weights @ (scale**2)) - mean**2
+    tau = np.min(width / np.sqrt(2*variance))
     return dict(p, scattering_timescale=[float(tau)],
-                arrival_time=(np.array(p["arrival_time"]) - tau).tolist(),
-                burst_width=np.sqrt(width**2 - tau**2).tolist(),
+                arrival_time=(np.array(p["arrival_time"]) - tau*mean).tolist(),
+                burst_width=np.sqrt(width**2 - tau**2*variance).tolist(),
                 amplitude=(np.array(p["amplitude"]) + np.log10(np.sqrt(np.pi/2)*width/tau)).tolist())
 
 
@@ -242,7 +260,7 @@ def fit(path, out, count=None, offpulse=None, upsample=None, initial=None, scatt
     if not scatter:
         return first["parameters"]
 
-    seed = scattering_seed(first["parameters"])
+    seed = scattering_seed(first["parameters"], obs.freqs[obs.good_freq])
     second = run(obs, seed, config, out / "scattered")
     choice = compare(first, second)
     write_json(out / "choice.json", choice)

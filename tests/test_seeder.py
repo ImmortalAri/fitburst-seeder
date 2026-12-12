@@ -42,6 +42,23 @@ class Selector(unittest.TestCase):
             _, _, record = select(profile, None, known_rms=1., variance=variance)
             self.assertEqual(record["count"], count)
 
+    def test_filtered_spectrum_preserves_mean_and_linear_slope(self):
+        freqs = np.arange(400., 801., 100.)
+        good = np.array([True, True, False, True, True])
+        x = np.log(freqs[good]/600.)
+        t = np.arange(64)
+        pulse = 10*np.exp(-.5*((t-28)/5)**2)
+        data = np.full((5, 64), np.nan)
+        data[good] = np.outer(1 + 2*(x-x.mean()), pulse)
+        data[good, :18] = np.tile([-1., 1.], 9) + 30*(x-x.mean())[:, None]
+        obs = Observation(data, freqs, t, good, dict(dt_s=1., ref_freq=600.))
+        p, s = automatic_parameters(obs, (0, 18))
+        np.testing.assert_allclose(p["spectral_index"], [2.])
+        h = np.exp(-.5*((t-s["peaks"][0])/s["sigma_bins"])**2)
+        norm = np.exp(-.5*(np.arange(-63, 64)/s["sigma_bins"])**2).sum()
+        height = pulse[18:] @ h[18:] / norm
+        self.assertAlmostEqual(10**p["amplitude"][0] * np.exp(2*x).mean(), height)
+
     def test_manual_override_respects_offpulse_and_clock(self):
         data = np.tile([0., 0, 4, 0, 0, 0, 8, 0, 0, 0, 3, 0, 0], (3, 1))
         t = np.arange(data.shape[1]) * .001
@@ -56,12 +73,21 @@ class Selector(unittest.TestCase):
 
 
 class Scattering(unittest.TestCase):
-    def test_reference_frequency_moments(self):
-        p = dict(amplitude=[1., -.3], arrival_time=[0., .003], burst_width=[.0003, .001])
-        q = scattering_seed(p)
+    def test_band_averaged_moments(self):
+        p = dict(amplitude=[1., -.3], arrival_time=[0., .003], burst_width=[.0003, .001],
+                 ref_freq=[600.]*2, spectral_index=[-8., 3.], spectral_running=[-16., -20.],
+                 scattering_index=[-4.])
+        freqs = np.array([420., 590., 730.])
+        q = scattering_seed(p, freqs)
         tau = q["scattering_timescale"][0]
-        np.testing.assert_allclose(np.array(q["arrival_time"]) + tau, p["arrival_time"])
-        np.testing.assert_allclose(np.hypot(q["burst_width"], tau), p["burst_width"])
+        delay = tau * (freqs/600.)**-4
+        x = np.log(freqs/600.)
+        for i, w in enumerate(p["burst_width"]):
+            weights = np.exp(p["spectral_index"][i]*x + p["spectral_running"][i]*x**2)
+            centre = q["arrival_time"][i] + delay
+            self.assertAlmostEqual(np.average(centre, weights=weights), p["arrival_time"][i])
+            var = q["burst_width"][i]**2 + delay**2 + (centre - p["arrival_time"][i])**2
+            self.assertAlmostEqual(np.average(var, weights=weights)/w**2, 1.)
         area = 10**np.array(p["amplitude"]) * np.sqrt(2*np.pi) * p["burst_width"]
         np.testing.assert_allclose(2*tau * 10**np.array(q["amplitude"]), area)
 

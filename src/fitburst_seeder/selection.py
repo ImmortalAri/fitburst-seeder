@@ -8,6 +8,12 @@ ALPHA = 0.01
 FWHM = np.sqrt(8 * np.log(2))
 
 
+def kernel(size, width):
+    """Unit-area smoothing kernel. Width zero retains the native samples."""
+    h = gaussian(2*size-1, width) if width else np.ones(1)
+    return h / h.sum()
+
+
 def has_valley(slope, left, right, threshold):
     """A significant fall must precede a significant rise between the peaks."""
     between = slope[min(left, right):max(left, right)]
@@ -50,12 +56,11 @@ def select(profile, offpulse, *, known_rms=None, variance=None):
                   height_rms=float(threshold), slope_rms=float(threshold), scales=[])
     best = (-1, 0.)
     for width in scales:
-        kernel = gaussian(2*len(y)-1, width) if width else np.ones(1)
-        kernel /= kernel.sum()
-        smooth = convolve(y, kernel, mode="same")
-        z = smooth / (noise * np.linalg.norm(kernel))
+        h = kernel(len(y), width)
+        smooth = convolve(y, h, mode="same")
+        z = smooth / (noise * np.linalg.norm(h))
         # Adjacent smoothed samples share noise. Difference the kernel too.
-        diff_kernel = np.diff(kernel, prepend=0., append=0.)
+        diff_kernel = np.diff(h, prepend=0., append=0.)
         slope_sd = noise * np.linalg.norm(diff_kernel)
         if variance is not None:
             # A bright pulse can increase the noise. Never lower the null

@@ -148,14 +148,32 @@ does not restore a known false-split rate in those cases.
 [The initializer](src/fitburst_seeder/fitting.py) sets the starting
 arrival time to the mean aligned time of each retained column. For
 recorded clocks it subtracts $I L(f_k)$ from each time label before
-averaging. Start with the log₁₀ filtered peak height, a flat spectrum,
-zero residual DM and zero scattering. The initial Gaussian standard
-deviation is the width at half prominence divided by $\sqrt{8\ln 2}$.
-Smoothing, smearing and scattering can broaden it.
+averaging. Set the Gaussian standard deviation to the width at half
+prominence divided by $\sqrt{8\ln 2}$. Smoothing, smearing and scattering
+can broaden this estimate. Start with zero residual DM and zero scattering.
+
+At each peak let $F_k$ be the intensity in good channel $k$ after the
+same blanking and smoothing. Its channel mean $H$ is the filtered peak
+height. Set $x_k=\ln(f_k/r)$ and $u_k=x_k-\bar x$. To first order a
+power law divided by its band mean is $1+\gamma u_k$. Project $F_k/H$
+onto $u_k$ to initialize the spectral index. Then normalize the power
+law to the measured height.
+
+$$
+\gamma=\frac{\sum_k u_k F_k}{H\sum_k u_k^2},\qquad
+a=\log_{10}\left(\frac{H}{G^{-1}\sum_k \exp(\gamma x_k)}\right),\qquad
+\beta=0.
+$$
+
+This uses negative as well as positive channel samples. The code filters
+the projection in time, which gives the same result by linearity. The
+slope can be biased by strong curvature, overlapping pulses or a
+residual sweep. fitburst varies all three spectral parameters.
 
 A manual count ranks positive peaks by prominence on an inverse-variance
-weighted profile. For staggered clocks it interpolates onto a common grid
-for initialization only. An edited seed skips both searches.
+weighted profile and starts with a flat spectrum at each peak height.
+For staggered clocks it interpolates onto a common grid for initialization
+only. An edited seed skips both searches.
 
 | Seed field | Convention |
 | --- | --- |
@@ -182,26 +200,43 @@ Hessian with an approximate fallback. Treat them as provisional.
 $\tau(\nu)=\tau_r(\nu/r)^{-4}$. A positive scattering time in an edited
 seed starts the free fit directly when `--scatter` is omitted.
 
-Let $w_i$ be the absolute fitted Gaussian widths. The Gaussian depends
-only on width squared. Signed solver values stay in `result.json`.
-For the second fit, split the narrowest time variance equally between
-the Gaussian and the tail. This sets a shared positive starting time
-and leaves all intrinsic widths positive.
+The second fit starts from the first. A long tail shifts and broadens a
+pulse. Compensate by starting the intrinsic pulse earlier and narrower.
+The correction depends on where the signal falls in the band.
+
+Let $w_i$ be the absolute fitted Gaussian width of component $i$. The
+Gaussian depends only on width squared. `result.json` retains the sign.
+Average over good channel centres with weights proportional to this
+component's fitted spectrum, $\exp(\gamma_i x_k+\beta_i x_k^2)$.
+Write this average as $E_i$. Consider the pulse after removing its
+fitted dispersive delay in each channel.
+
+For $q_k=(f_k/r)^{-4}$ the exponential delay in channel $k$ has mean
+$\tau_r q_k$ and second raw moment $2\tau_r^2 q_k^2$. Across the band
+the delay adds $\tau_r m_i$ to the mean and $\tau_r^2 v_i$ to the
+variance, where
 
 $$
-\tau_r=\min_i w_i/\sqrt{2},\quad
-\sigma_i=\sqrt{w_i^2-\tau_r^2},\quad
-t_i'=t_i-\tau_r,\quad
-a_i'=a_i+\log_{10}\left(\sqrt{\pi/2}\,w_i/\tau_r\right).
+m_i=E_i[q],\qquad v_i=2E_i[q^2]-m_i^2.
 $$
 
-For a Gaussian $\exp[-t^2/(2\sigma_i^2)]$ centred at the dispersed
-arrival, fitburst applies a one-sided exponential broadening function.
-At $r$, convolution adds $\tau_r$ to the mean and $\tau_r^2$ to the
-variance. With [upstream normalization](https://github.com/CHIMEFRB/fitburst/blob/11a049f5cb449235810b5bebdbb26e20b6f5790c/fitburst/routines/profile.py#L88-L114)
-disabled, the continuous areas are $\sqrt{2\pi}w_i10^{a_i}$ and
-$2\tau_r10^{a_i'}$. The seed matches all three quantities before
-sampling, finite windows and fitburst's clipping below $-5\sigma_i$.
+Choose the largest common starting $\tau_r$ that assigns at most half
+of each fitted variance to the tail. This symmetric split for the
+limiting component leaves a positive intrinsic width for every pulse.
+
+$$
+\tau_r=\min_i \frac{w_i}{\sqrt{2v_i}},\qquad
+\sigma_i=\sqrt{w_i^2-\tau_r^2 v_i},\qquad
+t_i'=t_i-\tau_r m_i.
+$$
+
+With [upstream normalization](https://github.com/CHIMEFRB/fitburst/blob/11a049f5cb449235810b5bebdbb26e20b6f5790c/fitburst/routines/profile.py#L88-L114)
+disabled, the continuous areas at $r$ are $\sqrt{2\pi}w_i10^{a_i}$
+and $2\tau_r10^{a_i'}$. Preserve area by setting
+$a_i'=a_i+\log_{10}(\sqrt{\pi/2}\,w_i/\tau_r)$ and keeping the fitted
+spectrum shape. These moment identities precede sampling, finite windows
+and fitburst's clipping below $-5\sigma_i$. The variance split only
+supplies a starting point. Both widths and scattering remain free.
 
 The optional comparison follows [fitburst, Eq. 11](https://arxiv.org/pdf/2311.05829#page=16).
 For $k$ components and $GN$ good pixels the free fit has
@@ -220,7 +255,8 @@ improvement when called with the Gaussian first.
 
 Zero scattering lies on a [parameter boundary](https://arxiv.org/abs/astro-ph/0201547).
 The nominal probability is a selection convention with no calibrated
-false-positive rate here. A failed free fit leaves the Gaussian available
+false-positive rate here. Very small upper tails can round to zero.
+A failed free fit leaves the Gaussian available
 for review and the probability unset. Inspect both solutions, especially
 when a fitted FWHM is shorter than one sample. Intrinsic width and
 scattering can compensate for each other.
