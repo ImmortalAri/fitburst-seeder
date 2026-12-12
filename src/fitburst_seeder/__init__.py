@@ -1,4 +1,4 @@
 """fitburst seeder. Propose temporal components and fit them with fitburst."""
-from .fit import fit
+from .fitting import fit
 
 __all__ = ["fit"]

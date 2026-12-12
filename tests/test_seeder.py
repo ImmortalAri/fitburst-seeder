@@ -11,7 +11,7 @@ from fitburst.analysis.model import SpectrumModeler
 
 from fitburst_seeder import fit
 from fitburst_seeder.demo import inject
-from fitburst_seeder.fit import automatic_parameters, initial_parameters, validate_seed
+from fitburst_seeder.fitting import automatic_parameters, initial_parameters, validate_seed
 from fitburst_seeder.observation import K, Observation, read
 from fitburst_seeder.replay import replay
 from fitburst_seeder.selection import has_valley, select
@@ -81,7 +81,7 @@ class Synthetic(unittest.TestCase):
         self.obs.data[self.obs.good_freq] = data
         self.obs.save(self.root/"blank.npz")
         folder = self.root/"blank"
-        with patch("fitburst_seeder.fit.LSFitter") as solver:
+        with patch.object(LSFitter, "fit") as solver:
             result = fit(self.root/"blank.npz", folder, offpulse=(0, 48), upsample=(8, 4))
             solver.assert_not_called()
         self.assertIsNone(result)

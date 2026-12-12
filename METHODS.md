@@ -124,7 +124,7 @@ invalidate the bounds.
 
 ## Initial parameters
 
-[fit.py](src/fitburst_seeder/fit.py) uses the log₁₀ filtered peak height
+[fitting.py](src/fitburst_seeder/fitting.py) uses the log₁₀ filtered peak height
 for amplitude. The starting time is the mean aligned time of the selected
 column. For recorded clocks subtract $I L(f_k)$ from each time label
 before averaging. The starting Gaussian standard deviation is the width

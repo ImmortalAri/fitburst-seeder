@@ -5,7 +5,7 @@ from a dedispersed Stokes I dynamic spectrum. It counts resolved peaks in
 the frequency average. fitburst then fits that many components to the
 original time–frequency data.
 
-[Methods](METHODS.md) · [Peak selection](src/fitburst_seeder/selection.py) · [Fit](src/fitburst_seeder/fit.py)
+[Methods](METHODS.md) · [Peak selection](src/fitburst_seeder/selection.py) · [Fit](src/fitburst_seeder/fitting.py)
 
 ## Install
 

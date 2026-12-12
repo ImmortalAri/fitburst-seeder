@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from fitburst.analysis.model import SpectrumModeler
 
-from .fit import fit, write_json
+from .fitting import fit, write_json
 from .observation import K, Observation
 
 

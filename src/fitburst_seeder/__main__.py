@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 
-from .fit import fit
+from .fitting import fit
 
 
 def main():
