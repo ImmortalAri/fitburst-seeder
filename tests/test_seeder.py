@@ -11,7 +11,7 @@ from fitburst.analysis.fitter import LSFitter
 from fitburst.analysis.model import SpectrumModeler
 
 from fitburst_seeder import fit
-from fitburst_seeder.demo import inject
+from fitburst_seeder.demo import inject, make_demo
 from fitburst_seeder.fitting import (automatic_parameters, compare, initial_parameters,
                                      scattering_seed, validate_seed)
 from fitburst_seeder.observation import K, Observation, read
@@ -150,10 +150,40 @@ class Synthetic(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.obs.validate([0, 48])
 
+    def test_missing_metadata(self):
+        del self.obs.meta["dm_incoherent"]
+        self.obs.save(self.path)
+        with self.assertRaisesRegex(ValueError, "dm_incoherent"):
+            fit(self.path)
+        self.obs.meta = []
+        self.obs.save(self.path)
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            fit(self.path)
+
     def test_choose_one_noise_convention(self):
+        del self.obs.meta["offpulse"]
+        self.obs.save(self.path)
         for kwargs in ({}, dict(unit_noise=True, offpulse=(0, 48))):
             with self.assertRaisesRegex(ValueError, "off-pulse interval or unit noise"):
                 fit(self.path, self.root/"ambiguous", upsample=(8, 4), **kwargs)
+        meta = self.obs.meta
+        for fields in (dict(offpulse=[0, 48], unit_noise=True), dict(unit_noise="yes"),
+                       dict(offpulse=[0., 48]), dict(offpulse=[0]), dict(offpulse="48")):
+            self.obs.meta = meta | fields
+            self.obs.save(self.path)
+            with self.assertRaises(ValueError):
+                fit(self.path)
+        self.assertFalse((self.path.parent/"observation-fit").exists())
+
+    def test_unfitted_pulse_train(self):
+        folder = self.root/"raw"
+        make_demo(folder, case="train", input_only=True)
+        path = folder/"observation.npz"
+        self.assertEqual(list(folder.iterdir()), [path])
+        obs = read(path)
+        _, selection = automatic_parameters(obs, obs.meta["offpulse"])
+        self.assertEqual(len(selection["scales"][0]["peaks"]), 1)
+        self.assertEqual(selection["count"], 5)
 
     def test_blend_has_two_injections_and_one_peak(self):
         path = inject(self.root/"blend", "blend")
@@ -174,6 +204,16 @@ class Synthetic(unittest.TestCase):
             solver.assert_not_called()
         self.assertIsNone(result)
         self.assertEqual(json.loads((folder/"result.json").read_text())["status"], "no_detection")
+
+    def test_unit_noise_metadata(self):
+        del self.obs.meta["offpulse"]
+        self.obs.meta["unit_noise"] = True
+        self.obs.data[:] = 0.
+        self.obs.save(self.path)
+        self.assertIsNone(fit(self.path))
+        settings = json.loads((self.path.parent/"observation-fit/settings.json").read_text())
+        self.assertTrue(settings["unit_noise"])
+        self.assertIsNone(settings["offpulse"])
 
     def test_edited_seed_validation(self):
         seed, _ = automatic_parameters(self.obs, [0, 48])
@@ -252,12 +292,20 @@ class Synthetic(unittest.TestCase):
         replay(folder/"scattered")
 
     def test_automatic_pair_and_independent_replay(self):
-        folder = self.root/"fit"
-        p = fit(self.path, folder, offpulse=(0, 48), upsample=(8, 4))
+        folder = self.path.parent/"observation-fit"
+        self.path.with_name("truth.json").unlink()
+        original = self.path.read_bytes()
+        p = fit(self.path)
+        self.assertEqual(self.path.read_bytes(), original)
         settings = json.loads((folder/"settings.json").read_text())
         self.assertEqual(settings["selection"]["method"], "automatic")
         self.assertEqual(settings["selection"]["count"], 2)
-        result = json.loads((folder/"result.json").read_text())
+        self.assertEqual(settings["offpulse"], [0, 48])
+        self.assertEqual(settings["model"]["factor_freq_upsample"], 8)
+        self.assertEqual(settings["model"]["factor_time_upsample"], 4)
+        self.assertEqual(json.loads((folder/"choice.json").read_text())["selected"], "scattered")
+        result = json.loads((folder/"scattered/result.json").read_text())
+        self.assertEqual(p, result["parameters"])
         self.assertAlmostEqual(result["dm_total"], 350. + p["dm"][0])
         self.assertEqual(len(p["burst_width"]), 2)
         good = self.obs.good_freq
@@ -267,6 +315,7 @@ class Synthetic(unittest.TestCase):
             self.assertTrue(np.all(arrays["weights"][~good] == 0))
             self.assertTrue(np.isnan(arrays["residual"][~good]).all())
         replay(folder)
+        replay(folder/"scattered")
         (folder/"initial.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "changed since fitting"):
             replay(folder)

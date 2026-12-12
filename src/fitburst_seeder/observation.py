@@ -31,7 +31,12 @@ class Observation:
 
     def validate(self, offpulse):
         m = self.meta
-        if not m.get("name") or not m.get("history"):
+        missing = {"name", "history", "clock", "stokes", "baseline_removed", "origin_s",
+                   "dt_s", "df_mhz", "ref_freq", "dm_const", "dm_index", "dm_coherent",
+                   "dm_incoherent"} - m.keys()
+        if missing:
+            raise ValueError("Missing observation metadata: " + ", ".join(sorted(missing)))
+        if not all(isinstance(m[k], str) and m[k].strip() for k in ("name", "history")):
             raise ValueError("Supply the observation name and preprocessing history")
         nf, nt = self.data.shape
         if self.freqs.shape != (nf,) or self.good_freq.shape != (nf,) or min(nf, nt) < 2:
@@ -39,19 +44,20 @@ class Observation:
         if self.good_freq.dtype != bool or self.good_freq.sum() < 3:
             raise ValueError("Need a boolean mask and at least three channels for a curved spectrum")
         expected = {"aligned": (nt,), "recorded": (nf, nt)}
-        if self.times.shape != expected.get(m["clock"]):
+        if not isinstance(m["clock"], str) or self.times.shape != expected.get(m["clock"]):
             raise ValueError("Clock must match aligned 1D or recorded 2D sample centres")
         if m["dm_const"] != K or m["dm_index"] != -2 or m["stokes"] != "I":
             raise ValueError("Expected fitburst's dispersion law and Stokes I")
         if m["baseline_removed"] is not True:
             raise ValueError("A zero off-pulse baseline is required")
         for key in ("ref_freq", "dt_s", "df_mhz", "dm_incoherent", "origin_s"):
-            if not np.isfinite(m[key]):
-                raise ValueError(f"Nonfinite {key}")
+            if type(m[key]) not in (int, float) or not np.isfinite(m[key]):
+                raise ValueError(f"Expected a finite number for {key}")
         if min(m["dt_s"], m["df_mhz"], m["ref_freq"]) <= 0:
             raise ValueError("Invalid resolution or reference frequency")
         coherent = m["dm_coherent"]
-        if coherent is not None and (not np.isfinite(coherent) or coherent < 0):
+        if coherent is not None and (type(coherent) not in (float, int)
+                                     or not np.isfinite(coherent) or coherent < 0):
             raise ValueError("Invalid coherent correction")
         if np.any(self.freqs <= m["df_mhz"] / 2) or not np.isfinite(self.freqs).all():
             raise ValueError("Nonpositive or nonfinite channel edge")
@@ -69,6 +75,9 @@ class Observation:
         self.data[~self.good_freq] = 0  # zero weight alone cannot suppress NaNs
         if offpulse is None:
             return self.good_freq.astype(float)
+        if (not isinstance(offpulse, (list, tuple)) or len(offpulse) != 2
+                or any(type(v) is not int for v in offpulse)):
+            raise ValueError("Expected two integer off-pulse column indices")
         lo, hi = offpulse
         if not 0 <= lo < hi <= nt or hi - lo < 2:
             raise ValueError("Supply an off-pulse interval [lo, hi) with at least two samples")
@@ -118,7 +127,16 @@ def read(path: Path):
     if path.suffix.lower() in (".h5", ".hdf5"):
         return read_catalog2(path)
     with np.load(path, allow_pickle=False) as f:
+        missing = {"data", "freqs", "times", "good_freq", "metadata"} - set(f.files)
+        if missing:
+            raise ValueError("Missing NPZ keys: " + ", ".join(sorted(missing)))
+        raw = f["metadata"]
+        if raw.ndim or raw.dtype.kind not in "US":
+            raise ValueError("Expected metadata as a scalar JSON string")
+        meta = json.loads(raw.item())
+        if not isinstance(meta, dict):
+            raise ValueError("Expected a JSON object in metadata")
         if any(np.iscomplexobj(f[k]) for k in ("data", "freqs", "times")):
             raise ValueError("Complex voltages are unsupported")
         return Observation(f["data"].astype(float), f["freqs"].astype(float),
-                           f["times"].astype(float), f["good_freq"], json.loads(f["metadata"].item()))
+                           f["times"].astype(float), f["good_freq"], meta)

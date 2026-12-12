@@ -1,6 +1,11 @@
-# fitburst seeder
+# Methods
 
-[Usage](README.md) · [Input](#input) · [Peaks](#peak-selection) · [Fit](#fit) · [Scattering](#scattering) · [Example](#two-overlapping-pulses)
+[fitburst seeder](README.md) reads the [observation](#input),
+[counts resolved peaks](#peak-selection) and prepares the
+[first fit](#fit). The [scattering comparison](#scattering)
+uses the solution of that fit. The examples cover
+[a pulse train](#a-pulse-train), [scattering](#two-scattered-pulses)
+and [a blend](#two-overlapping-pulses).
 
 ## Input
 
@@ -20,6 +25,8 @@ Prepare a NumPy archive with `numpy.savez` and these five keys.
 | `metadata` | Scalar JSON string made with `json.dumps(metadata)` |
 
 ```python
+import json
+import numpy as np
 from fitburst.backend import general
 
 metadata = dict(
@@ -28,15 +35,22 @@ metadata = dict(
     ref_freq=reference_mhz, baseline_removed=True,
     dm_const=general["constants"]["dispersion"], dm_index=-2.,
     dm_coherent=coherent_dm, dm_incoherent=incoherent_dm,
+    offpulse=[start, stop],
 )
+np.savez("burst.npz", data=data, freqs=freqs, times=times,
+         good_freq=good_freq, metadata=json.dumps(metadata))
 ```
 
-Use the actual observation metadata and positive resolutions. See the
-[example writer](src/fitburst_seeder/demo.py) for a complete file.
+Use the recorded time and channel spacing, both positive. Supply the
+zero-based bounds of one signal-free interval. The stop column is excluded.
+For data already normalized to unit off-pulse RMS in every good channel,
+replace `offpulse=[start, stop]` with `unit_noise=True`. The file needs
+no fitted parameters. See the [example writer](src/fitburst_seeder/demo.py).
 
-The reader also accepts the [CHIME/FRB Catalog 2 intensity release](https://doi.org/10.11570/25.0066).
-It subtracts one epoch from all timestamps and excludes any row with
-flagged samples. The solver has one weight per channel.
+Unless overridden, the fit uses eight frequency sub-bins and four time
+sub-bins per pixel, as in the example. These are numerical settings.
+The [guide](GUIDE.md#options) explains how to change them or supply
+noise information for files that lack it.
 
 ### Dispersion and clocks
 
@@ -72,10 +86,10 @@ mean of $G$ good channels. A candidate must rise above the noise.
 To declare two peaks, require a significant fall followed by a significant
 rise between them. This rejects small ripples on a broad pulse.
 
-With `--offpulse`, set $s$ to the root mean square of the profile in the
+With `offpulse`, set $s$ to the root mean square of the profile in the
 $m$ designated columns. Zero these columns only in the detection copy
 to separate the noise estimate from the samples being searched.
-With `--unit-noise`, set $m=0$ and $s=1/\sqrt{G}$. This assumes independent
+With `unit_noise`, set $m=0$ and $s=1/\sqrt{G}$. This assumes independent
 channels already scaled to unit off-pulse RMS.
 
 Search $N$ columns at native resolution and after Gaussian smoothing
@@ -130,7 +144,7 @@ by its estimated standard deviation is Student distributed. Blanking
 and finite edges only reduce the numerator variance with the full kernel
 norm used here.
 
-- Under pure noise, at least one height must cross the threshold. Summing
+- Under pure noise, a detection requires at least one threshold crossing. Summing
   the one-sided probabilities over at most $NS$ trials gives an upper
   bound of 1% per cutout.
 - For a single pulse assume the expected filtered profile at each scale
@@ -196,7 +210,7 @@ Hessian with an approximate fallback. Treat them as provisional.
 
 ## Scattering
 
-`--scatter` first fits Gaussians, then fits a common exponential tail
+By default seeder fits Gaussians, then fits a common exponential tail
 $\tau(\nu)=\tau_r(\nu/r)^{-4}$. A positive scattering time in an edited
 seed starts the free fit directly when `--scatter` is omitted.
 
@@ -238,7 +252,7 @@ spectrum shape. These moment identities precede sampling, finite windows
 and fitburst's clipping below $-5\sigma_i$. The variance split only
 supplies a starting point. Both widths and scattering remain free.
 
-The optional comparison follows [fitburst, Eq. 11](https://arxiv.org/pdf/2311.05829#page=16).
+The comparison follows [fitburst, Eq. 11](https://arxiv.org/pdf/2311.05829#page=16).
 For $k$ components and $GN$ good pixels the free fit has
 $\nu=GN-(5k+2)$ degrees of freedom. The statistic is
 
@@ -261,12 +275,106 @@ for review and the probability unset. Inspect both solutions, especially
 when a fitted FWHM is shorter than one sample. Intrinsic width and
 scattering can compensate for each other.
 
+## A pulse train
+
+```sh
+seeder demo --case train
+seeder replay seeder-demo/fit
+seeder replay seeder-demo/fit/scattered
+```
+
+The [generator](src/fitburst_seeder/demo.py) writes a synthetic observation
+and a separate `truth.json`. The fitting command receives only the
+observation. To start with the NPZ alone, run these commands instead.
+
+```sh
+seeder demo --case train --input-only --out raw
+seeder fit raw/observation.npz
+```
+
+![Data, fitted pulse train and residuals with the brightest component near zero](docs/train.png)
+
+The time step is 0.128 ms. Four of 96 channels are masked. The first
+48 of 224 columns supply the noise estimate. The white profile uses
+the [fit weights](GUIDE.md#read-a-run). The peak search uses an unweighted
+average so that one channel with a small estimated RMS cannot dominate it.
+
+1. Open `seeder-demo/fit/settings.json`. Under `selection.scales` the
+   native profile gives one accepted peak. Gaussian smoothing with σ of
+   1, 2, 4 and 8 samples gives 2, 4, 5 and 2 peaks. At four samples
+   the second pulse has a significant rise and fall. At larger widths
+   neighbouring peaks merge.
+2. In `initial.json` the second peak starts at column 90, or
+   $(90-112)\times0.128=-2.816$ ms. Its power is concentrated low in
+   the band. Dispersion and scattering shift the observed maximum later
+   than the intrinsic arrival at 600 MHz.
+3. The Gaussian fit and the free fit both have five components. Adding
+   one shared scattering time lowers χ² by 168. The comparison selects
+   `scattered/result.json`. The fitted scattering time is 0.213 ms
+   at 600 MHz. The simulation used 0.240 ms.
+
+| Arrival at 600 MHz (ms) | Peak estimate | Gaussian fit | Free tail fit | Injected |
+| --- | ---: | ---: | ---: | ---: |
+| First | −5.632 | −5.354 | −5.546 | −5.600 |
+| Second | −2.816 | −3.027 | −3.202 | −3.200 |
+| Third | 0.128 | 0.210 | 0.017 | 0.000 |
+| Fourth | 2.176 | 2.520 | 2.332 | 2.300 |
+| Fifth | 5.632 | 5.332 | 5.102 | 5.100 |
+
+This example was chosen to show five resolved peaks. Moving a weak
+neighbour closer to the bright pulse can hide it. The [blend](#two-overlapping-pulses)
+illustrates that limitation.
+
+## Two scattered pulses
+
+```sh
+seeder demo --case pair --out pair
+seeder replay pair/fit
+seeder replay pair/fit/scattered
+```
+
+This example uses two pulses with different spectra, a common tail
+and independent noise. The time and frequency axes are the same as
+in the pulse train. The following paths are relative to `pair/`.
+
+![Profiles, spectra and residuals of the two scattered pulses](docs/pair.png)
+
+1. In `fit/settings.json`, `selection.scales` lists one peak on the
+   unsmoothed profile. Smoothing with σ of 2, 4 or 8 samples retains two.
+   At 8 samples the weaker peak has the largest standardized height
+   among these three scales. The retained columns are 88 and 130.
+2. Time zero is column 112. Column 130 gives
+   $(130-112)\times0.128=2.304$ ms. This is a peak in the band average.
+   It includes dispersive delay and scattering. The fitted arrival
+   refers to the intrinsic pulse at 600 MHz.
+3. In `fit/result.json` the Gaussian fit gives residual DM 0.133 pc cm⁻³.
+   The second pulse is brightest at low frequencies. A longer dispersive
+   delay can account for part of its tail when scattering is fixed at zero.
+4. The free fit starts with τ = 0.333 ms in `fit/scattered/initial.json`.
+   The fit lowers χ² by about 235 for one extra parameter. The
+   [nominal comparison](#scattering) selects this model. The yellow
+   curve uses `fit/scattered/result.json`.
+
+| Parameter at 600 MHz | First seed | Gaussian fit | Free tail fit |
+| --- | ---: | ---: | ---: |
+| First arrival (ms) | −3.072 | −2.785 | −3.212 |
+| Second arrival (ms) | 2.304 | 1.817 | 1.305 |
+| First intrinsic σ (ms) | 1.233 | 0.539 | 0.453 |
+| Second intrinsic σ (ms) | 1.164 | 1.018 | 0.696 |
+| Residual DM (pc cm⁻³) | 0 | 0.133 | 0.079 |
+| Scattering time (ms) | 0 | 0 | 0.550 |
+
+Open `pair/truth.json` to see the simulation inputs. Replaying a
+trial checks numerical reproducibility. Other solutions may fit equally well.
+
 ## Two overlapping pulses
 
 ```sh
 seeder demo --case blend --out blend
 seeder replay blend/fit
 ```
+
+![The overlapping pulses have one maximum in the measured profile](docs/blend.png)
 
 1. Open `blend/fit/settings.json`. Under `selection.scales`, trace the
    columns that survived each smoothing scale. Inspect the chosen
@@ -280,6 +388,11 @@ seeder replay blend/fit
 4. Now open `blend/truth.json`. The example uses two equal pulses one
    intrinsic σ apart. Their sum has one mode. A count based on resolved
    maxima cannot distinguish this pair from a single broad peak.
+
+The free fit makes almost no change to χ². On the pinned environment
+fitburst warns while computing uncertainties for that trial. The
+comparison retains the Gaussian. Check the fit statistics and residuals
+before assigning physical meaning to the fitted width.
 
 To try a different starting width, run this in Python from the directory
 containing `blend`. Keep the original seed for replay.
@@ -297,6 +410,6 @@ Run a separate fit and compare the solutions. To change the count,
 edit all six per-component lists together.
 
 ```sh
-seeder fit blend/observation.npz --initial edited.json --offpulse 0 48 --upsample 8 4 --out blend/edited
+seeder fit blend/observation.npz --initial edited.json --out blend/edited
 seeder replay blend/edited
 ```

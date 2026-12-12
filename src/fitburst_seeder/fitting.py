@@ -189,7 +189,8 @@ def run(obs, p, config, folder):
                   chi2_reduced=float(2*r.cost/dof), issues=issues,
                   unvalidated_fitburst_errors=errors)
     write_json(folder / "result.json", result)
-    print(f"components = {len(best['arrival_time'])}, residual DM = {best['dm'][0]:+.6g}, "
+    trial = "Gaussian" if gaussian else "Free scattering"
+    print(f"{trial}: components = {len(widths)}, residual DM = {best['dm'][0]:+.6g} pc cm^-3, "
           f"reduced chi-square = {result['chi2_reduced']:.4f}")
     if np.any(fwhm_bins < 1):
         print("Review intrinsic widths: at least one FWHM is shorter than a sample.")
@@ -201,18 +202,31 @@ def run(obs, p, config, folder):
     return result
 
 
-def fit(path, out, count=None, offpulse=None, upsample=None, initial=None, scatter=False,
+def fit(path, out=None, count=None, offpulse=None, upsample=None, initial=None, scatter=None,
         unit_noise=False):
-    """Save the run and return fitted parameters, or None for no detection."""
-    path, out = Path(path), Path(out)
+    """Fit one observation. Explicit noise arguments override its noise metadata.
+
+    Return the selected parameters, or None for no detection. With an edited
+    seed, fit that model directly unless a comparison is requested.
+    """
+    path = Path(path)
+    out = Path(out) if out is not None else path.with_name(path.stem + "-fit")
     initial = Path(initial) if initial is not None else None
-    if unit_noise == (offpulse is not None):
-        raise ValueError("Specify an off-pulse interval or unit noise")
-    if (offpulse is not None and len(offpulse) != 2) or upsample is None or len(upsample) != 2:
-        raise ValueError("Expected two off-pulse columns and two integration factors")
-    if (count is not None and count < 1) or min(upsample) < 1:
-        raise ValueError("Component count and both integration factors must be positive")
+    if scatter is None:
+        scatter = initial is None
+    if upsample is None:
+        upsample = (8, 4)
+    if len(upsample) != 2 or any(type(v) is not int for v in upsample):
+        raise ValueError("Expected two integer integration factors")
+    if (count is not None and (type(count) is not int or count < 1)) or min(upsample) < 1:
+        raise ValueError("Component count and integration factors must be positive integers")
     obs = read(path)
+    if offpulse is None and not unit_noise:
+        offpulse = obs.meta.get("offpulse")
+        unit_noise = obs.meta.get("unit_noise", False)
+    if type(unit_noise) is not bool or unit_noise == (offpulse is not None):
+        raise ValueError("Specify an off-pulse interval or unit noise in metadata or with "
+                         "--offpulse START STOP or --unit-noise")
     rms = obs.validate(offpulse)
     if initial is not None:
         p = json.loads(initial.read_text(encoding="utf-8-sig"))
@@ -234,7 +248,7 @@ def fit(path, out, count=None, offpulse=None, upsample=None, initial=None, scatt
         obs.save(out / "input.npz")
         write_json(out / "settings.json", dict(source, observation=obs.meta))
         write_json(out / "result.json", dict(status="no_detection", count=0, solver_success=None))
-        print("No significant peak. fitburst was not run.")
+        print(f"No significant peak. fitburst was not run. See {out / 'result.json'}")
         return None
     if count < 1:
         raise ValueError("An edited seed must specify at least one component")
@@ -256,7 +270,7 @@ def fit(path, out, count=None, offpulse=None, upsample=None, initial=None, scatt
     if first is None:
         raise RuntimeError(f"fitburst returned no solver result. See {out / 'fitburst.log'}")
     if not first["valid"]:
-        raise RuntimeError("Invalid fit. See result.json.")
+        raise RuntimeError(f"Invalid fit. See {out / 'result.json'}")
     if not scatter:
         return first["parameters"]
 
@@ -266,5 +280,7 @@ def fit(path, out, count=None, offpulse=None, upsample=None, initial=None, scatt
     write_json(out / "choice.json", choice)
     if choice["nominal_p"] is None:
         print("Scattering comparison unavailable. Retaining the Gaussian for review.")
-    print("Selected", choice["selected"])
+    selected = out / "scattered" if choice["selected"] == "scattered" else out
+    print(f"Selected {choice['selected']}: {selected / 'result.json'}")
+    print(f"Diagnostic: {selected / 'diagnostic.png'}")
     return (second if choice["selected"] == "scattered" else first)["parameters"]

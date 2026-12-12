@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+type: software
+title: fitburst seeder
+message: "Cite the release or commit you used. Cite the fitburst paper separately."
+authors:
+  - name: immortalari
+repository-code: "https://github.com/immortalari/fitburst-seeder"
+license: MIT

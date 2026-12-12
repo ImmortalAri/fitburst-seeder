@@ -12,6 +12,7 @@ dist/
 data/
 runs/
 seeder-demo/
+*-fit/
 *.npz
 *.npy
 *.h5
@@ -20,4 +21,7 @@ seeder-demo/
 *.csv
 *.json
 *.png
+!docs/pair.png
+!docs/blend.png
+!docs/train.png
 *.log

@@ -10,22 +10,24 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
 
     demo = actions.add_parser("demo", help="Generate and fit a synthetic burst")
-    demo.add_argument("--case", choices=["pair", "tail", "blend"], default="pair")
+    demo.add_argument("--case", choices=["pair", "train", "tail", "blend"], default="pair")
     demo.add_argument("--out", type=Path, default=Path("seeder-demo"), help="New demo directory")
+    demo.add_argument("--input-only", action="store_true", help="Write a fresh observation without fitting it")
 
     run = actions.add_parser("fit", help="Fit a prepared NPZ or public Catalog 2 intensity HDF5 file")
     run.add_argument("path", type=Path)
-    run.add_argument("--out", type=Path, required=True, help="New run directory")
-    noise = run.add_mutually_exclusive_group(required=True)
+    run.add_argument("--out", type=Path, help="New run directory (default: <input stem>-fit)")
+    noise = run.add_mutually_exclusive_group()
     noise.add_argument("--offpulse", nargs=2, type=int, metavar=("START", "STOP"),
                        help="Signal-free columns, zero-based, stop excluded")
     noise.add_argument("--unit-noise", action="store_true",
                        help="Each good channel already has unit off-pulse RMS")
-    run.add_argument("--upsample", nargs=2, type=int, required=True, metavar=("FREQ", "TIME"),
-                     help="fitburst integration factors in frequency and time")
+    run.add_argument("--upsample", nargs=2, type=int, metavar=("FREQ", "TIME"),
+                     help="fitburst sub-bins per pixel (default: 8 in frequency, 4 in time)")
     run.add_argument("--components", dest="count", type=int, help="Override the detected peak count")
     run.add_argument("--initial", type=Path, help="Fit with a complete edited seed JSON")
-    run.add_argument("--scatter", action="store_true", help="Compare fixed and free scattering")
+    run.add_argument("--scatter", action=argparse.BooleanOptionalAction,
+                     help="Compare fixed and free scattering (default unless using --initial)")
 
     check = actions.add_parser("replay", help="Refit a saved run directly with fitburst and verify it")
     check.add_argument("folder", type=Path)
