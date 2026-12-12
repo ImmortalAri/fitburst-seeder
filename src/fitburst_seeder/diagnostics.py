@@ -40,12 +40,13 @@ def plot(folder: Path):
     n = len(p["arrival_time"])
     title = f"{n} component{'s' if n != 1 else ''}    /    " + (
         "Free scattering" if free else "Gaussian with scattering fixed at zero")
-    fig.text(.08, .946, m["name"], fontsize=19, weight="bold", color=navy)
+    fig.text(.08, .946, m["name"], fontsize=19, weight="bold", color=navy, parse_math=False)
     fig.text(.08, .904, f"{title}    /    {g.sum():,} of {len(g):,} channels    /    "
              f'{dt:.5g} ms samples    /    {m["df_mhz"]*1000:.6g} kHz channels', color=navy, fontsize=11)
-    lo, hi = settings["offpulse"]
     for a in (ax, rx):
-        a.axvspan(edges[lo], edges[hi], color="#daf0ed", zorder=-1)
+        if settings["offpulse"] is not None:
+            lo, hi = settings["offpulse"]
+            a.axvspan(edges[lo], edges[hi], color="#daf0ed", zorder=-1)
         a.spines[["top", "right"]].set_visible(False)
         a.set_xlim(edges[0], edges[-1])
         a.axhline(0, color="#bdc9d4", lw=.8)
@@ -59,15 +60,21 @@ def plot(folder: Path):
     rx.fill_between(t, -1, 1, color="#d6dfea", alpha=.5)
     rx.plot(t, data-pred, color=navy, lw=1.0)
     rx.set_ylabel("Residual\n/ RMS")
-    rx.set_xlabel("Column time (ms)   ·   shaded interval used for weights")
-    widths = ", ".join(f"{s*1000:.4g}" for s in p["burst_width"])
+    note = "unit noise" if settings["offpulse"] is None else "shaded interval used for weights"
+    rx.set_xlabel(f"Column time (ms)   ·   {note}")
+    widths = np.asarray(p["burst_width"]) * 1000
+    if not free:
+        widths = np.abs(widths)
+    width = f"{widths[0]:.4g}" if n == 1 else f"{min(widths):.4g} – {max(widths):.4g}"
     review = bool(result["issues"]) or min(result["intrinsic_fwhm_bins"]) < 1
     status = "Review required" if review else "Solver converged"
     info.text(0, 1, status, va="top", color=orange if review else teal,
               fontsize=13, weight="bold")
-    info.text(0, .83, f'Total DM     {result["dm_total"]:.7g} pc cm$^{{-3}}$\n'
+    total = result["dm_total"]
+    dm_label = "unknown" if total is None else f"{total:.7g} pc cm$^{{-3}}$"
+    info.text(0, .83, f'Total DM     {dm_label}\n'
               f'Residual DM     {p["dm"][0]:+.5g} pc cm$^{{-3}}$\n'
-              f'Intrinsic σ     {widths} ms\n'
+              f'Intrinsic σ     {width} ms\n'
               f'τ     {p["scattering_timescale"][0]*1000:.5g} ms at {m["ref_freq"]:.6g} MHz\n'
               f'Reduced χ²     {result["chi2_reduced"]:.5g}',
               va="top", fontsize=11, linespacing=1.65, color=navy)

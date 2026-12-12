@@ -5,13 +5,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import h5py
 import numpy as np
 from fitburst.analysis.fitter import LSFitter
 from fitburst.analysis.model import SpectrumModeler
 
 from fitburst_seeder import fit
 from fitburst_seeder.demo import inject
-from fitburst_seeder.fitting import automatic_parameters, initial_parameters, validate_seed
+from fitburst_seeder.fitting import (automatic_parameters, compare, initial_parameters,
+                                     scattering_seed, validate_seed)
 from fitburst_seeder.observation import K, Observation, read
 from fitburst_seeder.replay import replay
 from fitburst_seeder.selection import has_valley, select
@@ -33,6 +35,13 @@ class Selector(unittest.TestCase):
         profile[150] = 20.
         self.assertEqual(select(profile, (0, 48))[2]["count"], 2)
 
+    def test_bright_variable_samples_need_a_deeper_valley(self):
+        profile = np.zeros(64)
+        profile[[25, 29]] = 12.
+        for variance, count in [(np.ones(64), 2), (np.where(profile > 0, 36., 1.), 1)]:
+            _, _, record = select(profile, None, known_rms=1., variance=variance)
+            self.assertEqual(record["count"], count)
+
     def test_manual_override_respects_offpulse_and_clock(self):
         data = np.tile([0., 0, 4, 0, 0, 0, 8, 0, 0, 0, 3, 0, 0], (3, 1))
         t = np.arange(data.shape[1]) * .001
@@ -44,6 +53,54 @@ class Selector(unittest.TestCase):
             np.testing.assert_allclose(seed["arrival_time"], [.006, .010])
             with self.assertRaises(ValueError):
                 initial_parameters(obs, rms, 3, [0, 4])
+
+
+class Scattering(unittest.TestCase):
+    def test_reference_frequency_moments(self):
+        p = dict(amplitude=[1., -.3], arrival_time=[0., .003], burst_width=[.0003, .001])
+        q = scattering_seed(p)
+        tau = q["scattering_timescale"][0]
+        np.testing.assert_allclose(np.array(q["arrival_time"]) + tau, p["arrival_time"])
+        np.testing.assert_allclose(np.hypot(q["burst_width"], tau), p["burst_width"])
+        area = 10**np.array(p["amplitude"]) * np.sqrt(2*np.pi) * p["burst_width"]
+        np.testing.assert_allclose(2*tau * 10**np.array(q["amplitude"]), area)
+
+    def test_nominal_f_uses_the_larger_model_as_denominator(self):
+        free = dict(chi2=100., dof=100, chi2_reduced=1., valid=True)
+        self.assertEqual(compare(dict(chi2=95.), free)["selected"], "gaussian")
+        self.assertEqual(compare(dict(chi2=120.), free)["selected"], "scattered")
+        self.assertIsNone(compare(dict(chi2=120.), None)["nominal_p"])
+        # F(1, 1) is a squared standard Cauchy, with median 1.
+        free.update(chi2=3., dof=1, chi2_reduced=3.)
+        self.assertAlmostEqual(compare(dict(chi2=6.), free)["nominal_p"], .5)
+
+
+class CatalogReader(unittest.TestCase):
+    def test_recorded_clock_and_partial_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"cutout.h5"
+            t = 1000. + np.arange(12)*.001
+            offsets = np.arange(5)*.0002
+            with h5py.File(path, "w") as h:
+                h.attrs.update(doi="10.11570/25.0066", stokes="I", is_dedispersed=True,
+                               num_freq=5, num_time=12, tns_name="example", event_id=1,
+                               start_time_unix_nano=0, res_time=.001, res_freq=1., ref_freq=600.,
+                               dm_const=K, dm_index=-2., dm_incoherent=20.)
+                h["index_map/freqs"] = np.arange(602., 597., -1.)
+                h["index_map/times"] = t
+                h["times"] = t + offsets[:, None]
+                h["data"] = np.ones((5, 12))
+                h["good_freq"] = np.array([1, 1, 1, 0, 1], dtype=bool)
+                h["flag"] = np.ones((5, 12), dtype=bool)
+                h["flag"][2, 4] = False
+                for key, unit in [("index_map/freqs", "MHz"), ("index_map/times", "s"),
+                                  ("times", "s"), ("data", "dimensionless")]:
+                    h[key].attrs["unit"] = unit
+            obs = read(path)
+            obs.validate(None)
+            np.testing.assert_array_equal(obs.good_freq, [True, True, False, False, True])
+            np.testing.assert_allclose(obs.times[:, 6], offsets, atol=1e-12)
+            self.assertEqual(obs.meta["origin_s"], t[6])
 
 
 class Synthetic(unittest.TestCase):
@@ -66,6 +123,11 @@ class Synthetic(unittest.TestCase):
         self.obs.data[1, 0] = np.nan
         with self.assertRaises(ValueError):
             self.obs.validate([0, 48])
+
+    def test_choose_one_noise_convention(self):
+        for kwargs in ({}, dict(unit_noise=True, offpulse=(0, 48))):
+            with self.assertRaisesRegex(ValueError, "off-pulse interval or unit noise"):
+                fit(self.path, self.root/"ambiguous", upsample=(8, 4), **kwargs)
 
     def test_blend_has_two_injections_and_one_peak(self):
         path = inject(self.root/"blend", "blend")
@@ -118,6 +180,26 @@ class Synthetic(unittest.TestCase):
         np.testing.assert_allclose(o.aligned_times(), np.broadcast_to(aligned, recorded.shape),
                                    atol=1e-14)
 
+    def test_incoherent_delay_is_removed_at_the_channel_centre(self):
+        # Compare fitburst quadrature with explicit sub-pixels on recorded clocks.
+        o = self.obs
+        f, t = o.freqs[:3], o.times
+        inc = 5.
+        p = json.loads(self.path.with_name("truth.json").read_text())
+        model = SpectrumModeler(f, t, num_components=2, dm_incoherent=inc, is_dedispersed=True,
+                                factor_freq_upsample=4, factor_time_upsample=2)
+        model.update_parameters(p)
+        sub_f = f[:, None] + np.array([-.375, -.125, .125, .375]) * o.meta["df_mhz"]
+        sub_t = t[:, None] + np.array([-.25, .25]) * o.meta["dt_s"]
+        # Every sub-channel inherits the same shift as its parent channel.
+        shift = K * inc * (f**-2 - 600.**-2)
+        times = sub_t.ravel() + np.repeat(shift, 4)[:, None]
+        fine = SpectrumModeler(sub_f.ravel(), times, num_components=2,
+                               dm_incoherent=inc, is_dedispersed=True)
+        fine.update_parameters(p)
+        expected = fine.compute_model().reshape(len(f), 4, len(t), 2).mean(axis=(1, 3))
+        np.testing.assert_allclose(model.compute_model(), expected, rtol=1e-10, atol=1e-12)
+
     def test_missing_solver_result(self):
         folder = self.root/"failed"
         with patch.object(LSFitter, "fit", return_value=None):
@@ -126,12 +208,31 @@ class Synthetic(unittest.TestCase):
         self.assertTrue((folder/"failure.json").is_file())
         self.assertFalse((folder/"result.json").exists())
 
+    def test_unit_weights_and_free_scattering_replay(self):
+        path = inject(self.root/"tail", "tail")
+        obs = read(path)
+        obs.data /= np.linspace(.10, .20, len(obs.freqs))[:, None]
+        obs.meta["dm_coherent"] = None
+        obs.save(path)
+        folder = self.root/"fit"
+        p = fit(path, folder, unit_noise=True, upsample=(8, 4), scatter=True)
+        self.assertGreater(p["scattering_timescale"][0], 0)
+        self.assertEqual(json.loads((folder/"choice.json").read_text())["selected"], "scattered")
+        result = json.loads((folder/"scattered"/"result.json").read_text())
+        self.assertIsNone(result["dm_total"])
+        self.assertTrue(np.isfinite(p["dm"][0]))
+        with np.load(folder/"scattered"/"spectra.npz") as arrays:
+            np.testing.assert_array_equal(arrays["weights"], obs.good_freq.astype(float))
+        replay(folder/"scattered")
+
     def test_automatic_pair_and_independent_replay(self):
         folder = self.root/"fit"
         p = fit(self.path, folder, offpulse=(0, 48), upsample=(8, 4))
         settings = json.loads((folder/"settings.json").read_text())
         self.assertEqual(settings["selection"]["method"], "automatic")
         self.assertEqual(settings["selection"]["count"], 2)
+        result = json.loads((folder/"result.json").read_text())
+        self.assertAlmostEqual(result["dm_total"], 350. + p["dm"][0])
         self.assertEqual(len(p["burst_width"]), 2)
         good = self.obs.good_freq
         rms = self.obs.validate([0, 48])

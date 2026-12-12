@@ -16,13 +16,16 @@ def main():
     run = actions.add_parser("fit", help="Fit a prepared NPZ or public Catalog 2 intensity HDF5 file")
     run.add_argument("path", type=Path)
     run.add_argument("--out", type=Path, required=True, help="New run directory")
-    run.add_argument("--offpulse", nargs=2, type=int, required=True, metavar=("START", "STOP"),
-                     help="Signal-free columns, zero-based, stop excluded")
+    noise = run.add_mutually_exclusive_group(required=True)
+    noise.add_argument("--offpulse", nargs=2, type=int, metavar=("START", "STOP"),
+                       help="Signal-free columns, zero-based, stop excluded")
+    noise.add_argument("--unit-noise", action="store_true",
+                       help="Each good channel already has unit off-pulse RMS")
     run.add_argument("--upsample", nargs=2, type=int, required=True, metavar=("FREQ", "TIME"),
                      help="fitburst integration factors in frequency and time")
     run.add_argument("--components", dest="count", type=int, help="Override the detected peak count")
     run.add_argument("--initial", type=Path, help="Fit with a complete edited seed JSON")
-    run.add_argument("--scatter", action="store_true", help="Also fit a common scattering timescale")
+    run.add_argument("--scatter", action="store_true", help="Compare fixed and free scattering")
 
     check = actions.add_parser("replay", help="Refit a saved run directly with fitburst and verify it")
     check.add_argument("folder", type=Path)

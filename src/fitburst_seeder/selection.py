@@ -2,7 +2,7 @@
 import numpy as np
 from scipy.signal import convolve, find_peaks
 from scipy.signal.windows import gaussian
-from scipy.stats import t
+from scipy.stats import norm, t
 
 ALPHA = 0.01
 FWHM = np.sqrt(8 * np.log(2))
@@ -16,22 +16,27 @@ def has_valley(slope, left, right, threshold):
     return bool(down.size and up.size and down[0] < up[-1])
 
 
-def select(profile, offpulse):
+def select(profile, offpulse, *, known_rms=None, variance=None):
     """Return the chosen smoothed profile, peak indices and an audit record.
 
-    Use an unweighted column mean before calling this function. The Student
-    bounds assume independent stationary Gaussian time samples at zero baseline.
+    Use the mean of the good channels. The bounds assume independent
+    Gaussian samples with stationary variance and a known zero baseline.
     """
     y = np.array(profile, dtype=float, copy=True)
-    lo, hi = offpulse
+    if (offpulse is None) == (known_rms is None):
+        raise ValueError("Specify an off-pulse interval or known profile noise")
+    lo, hi = offpulse if offpulse is not None else (0, 0)
     m = hi - lo
     n = len(y) - m
-    noise = np.sqrt(np.mean(y[lo:hi]**2))
+    noise = np.sqrt(np.mean(y[lo:hi]**2)) if known_rms is None else known_rms
     if n <= 0 or not np.isfinite(noise) or noise <= 0:
-        raise ValueError("Need a search interval and nonzero off-pulse profile RMS")
+        raise ValueError("Need a search interval and a positive profile RMS")
     # Replace the known blank region by its expectation only during detection.
     # The random denominator is now independent of every filtered numerator.
     y[lo:hi] = 0.
+    if variance is not None:
+        variance = np.array(variance, dtype=float, copy=True)
+        variance[lo:hi] = 0.
     scales = [0]
     width = 1
     while FWHM * width <= n:
@@ -39,7 +44,8 @@ def select(profile, offpulse):
         width *= 2
 
     # At most L heights or L-1 adjacent differences on each scale.
-    threshold = t.isf(ALPHA / (len(y) * len(scales)), m)
+    tail = ALPHA / (len(y) * len(scales))
+    threshold = t.isf(tail, m) if known_rms is None else norm.isf(tail)
     record = dict(method="automatic", alpha=ALPHA, rms=float(noise),
                   height_rms=float(threshold), slope_rms=float(threshold), scales=[])
     best = (-1, 0.)
@@ -50,7 +56,13 @@ def select(profile, offpulse):
         z = smooth / (noise * np.linalg.norm(kernel))
         # Adjacent smoothed samples share noise. Difference the kernel too.
         diff_kernel = np.diff(kernel, prepend=0., append=0.)
-        slope = np.diff(smooth) / (noise * np.linalg.norm(diff_kernel))
+        slope_sd = noise * np.linalg.norm(diff_kernel)
+        if variance is not None:
+            # A bright pulse can increase the noise. Never lower the null
+            # threshold. The first difference ends at sample 1.
+            local = convolve(variance, diff_kernel**2, mode="same")[1:]
+            slope_sd = np.sqrt(np.maximum(slope_sd**2, local))
+        slope = np.diff(smooth) / slope_sd
         peaks, _ = find_peaks(z, height=threshold)
         peaks = peaks[(peaks < lo) | (peaks >= hi)]
         kept = []

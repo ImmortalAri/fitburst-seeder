@@ -26,7 +26,8 @@ def replay(folder):
         data, good = inp["data"], inp["good_freq"]
         model = SpectrumModeler(inp["freqs"], inp["times"], **settings["model"])
     model.update_parameters(seed)
-    fit = LSFitter(data, model, good, weighted_fit=True, weight_range=settings["offpulse"])
+    fit = LSFitter(data, model, good, weighted_fit=settings["offpulse"] is not None,
+                   weight_range=settings["offpulse"])
     fit.fix_parameter(settings["fixed"])
     # Upstream emits a blank line per component and model evaluation.
     with redirect_stdout(StringIO()) as log:

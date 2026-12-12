@@ -45,11 +45,14 @@ class Observation:
             raise ValueError("Expected fitburst's dispersion law and Stokes I")
         if m["baseline_removed"] is not True:
             raise ValueError("A zero off-pulse baseline is required")
-        for key in ("ref_freq", "dt_s", "df_mhz", "dm_coherent", "dm_incoherent", "origin_s"):
+        for key in ("ref_freq", "dt_s", "df_mhz", "dm_incoherent", "origin_s"):
             if not np.isfinite(m[key]):
                 raise ValueError(f"Nonfinite {key}")
-        if min(m["dt_s"], m["df_mhz"], m["ref_freq"]) <= 0 or m["dm_coherent"] < 0:
-            raise ValueError("Invalid resolution, reference frequency or coherent correction")
+        if min(m["dt_s"], m["df_mhz"], m["ref_freq"]) <= 0:
+            raise ValueError("Invalid resolution or reference frequency")
+        coherent = m["dm_coherent"]
+        if coherent is not None and (not np.isfinite(coherent) or coherent < 0):
+            raise ValueError("Invalid coherent correction")
         if np.any(self.freqs <= m["df_mhz"] / 2) or not np.isfinite(self.freqs).all():
             raise ValueError("Nonpositive or nonfinite channel edge")
         step = np.sign(self.freqs[1] - self.freqs[0]) * m["df_mhz"]
@@ -61,12 +64,14 @@ class Observation:
         if (not np.isfinite(self.times).all() or tol >= m["dt_s"]
                 or not np.allclose(np.diff(self.times), m["dt_s"], atol=tol, rtol=0)):
             raise ValueError("Nonuniform time samples or insufficient clock precision")
-        lo, hi = offpulse
-        if not 0 <= lo < hi <= nt or hi - lo < 2:
-            raise ValueError("Supply an off-pulse interval [lo, hi) with at least two samples")
         if not np.isfinite(self.data[self.good_freq]).all():
             raise ValueError("Missing samples on a good channel")
         self.data[~self.good_freq] = 0  # zero weight alone cannot suppress NaNs
+        if offpulse is None:
+            return self.good_freq.astype(float)
+        lo, hi = offpulse
+        if not 0 <= lo < hi <= nt or hi - lo < 2:
+            raise ValueError("Supply an off-pulse interval [lo, hi) with at least two samples")
         rms = np.sqrt(np.mean(self.data[:, lo:hi]**2, axis=1))
         if not np.isfinite(rms).all() or not np.all(rms[self.good_freq] > 0):
             raise ValueError("Zero or nonfinite off-pulse RMS on a good channel")
